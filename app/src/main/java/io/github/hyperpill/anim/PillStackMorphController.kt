@@ -83,7 +83,7 @@ class MorphCardInput(
  * - Zero `RenderEffect.createBlurEffect` on NSSL cards or `MiuiMediaHeaderView`.
  * - Zero `View.draw(Canvas)` bitmap captures.
  * - Never modifies `outerRow.translationY` (managed by HyperOS `SSAInj.updateChild2`).
- *   Vertical morph displacement is applied to inner child views / `innerMedia` only.
+ *   The NSSL container sinks as a whole; a row that must sink less is held back by its `pivotY`.
  * - Zero heap allocations and zero `getLocationOnScreen()` calls inside the 120Hz tick.
  */
 class PillStackMorphController(
@@ -444,7 +444,7 @@ class PillStackMorphController(
         captureNsslView(nsslView, catchingMidFlight)
         computePillBounds(host, verticalLiftPx)
         replaceCardSlots(cards)
-        resolveAnchorBounds(cards, allowFallback = true)
+        resolveAnchorBounds(cards, expanding = false)
         adoptLiveNsslChildrenIfNeeded()
 
         if (!catchingMidFlight) {
@@ -631,7 +631,7 @@ class PillStackMorphController(
         captureNsslView(nsslView, catchingMidFlight)
         computePillBounds(host, verticalLiftPx)
         replaceCardSlots(cards)
-        resolveAnchorBounds(cards, allowFallback = true)
+        resolveAnchorBounds(cards, expanding = true)
         adoptLiveNsslChildrenIfNeeded()
 
         if (!catchingMidFlight) {
@@ -897,7 +897,9 @@ class PillStackMorphController(
         val collapsing = useCollapseCurves
         val lastIdx = MAX_INDEPENDENT_CARDS - 1
         val pBase = cardSprings[0].value.coerceIn(0f, 1f)
-        val nsslSinkY = computeCardMorphSinkY(0, pBase, currentDensity)
+        val stackSinkY = fullSinkOf(cardSlots[0])
+        val nsslSinkY = (1f - pBase) * stackSinkY
+        val minScaleX = stackMinScaleX(cardSlots[0])
         currentNsslSinkOffsetPx = nsslSinkY
         if (changedRow == null && hasSavedNsslTranslationY) {
             nsslViewRef?.get()?.let { nssl ->
@@ -915,16 +917,21 @@ class PillStackMorphController(
             val p = cardSprings[min(i, lastIdx)].value.coerceIn(0f, 1.05f)
             val pClamped = p.coerceIn(0f, 1f)
 
-            val scaleX = computeCardMorphScaleX(p)
+            val scaleX = computeCardMorphScaleX(p, minScaleX)
             val scaleY = computeCardMorphScaleY(p)
             val alpha = computeCardMorphAlpha(pClamped, collapsing = collapsing)
 
             val pivotX = (if (slot.visibleWidthPx > 0) slot.visibleWidthPx else card.width) * 0.5f
-            val pivotY = (if (slot.visibleHeightPx > 0) slot.visibleHeightPx else card.height) * 0.5f
+            val heldBackY = (1f - pBase) * min(0f, fullSinkOf(slot) - stackSinkY)
+            val pivotY = (if (slot.visibleHeightPx > 0) slot.visibleHeightPx else card.height) * 0.5f +
+                computePivotOffsetForShift(heldBackY, scaleY)
             if (card.pivotX != pivotX) card.pivotX = pivotX
             if (card.pivotY != pivotY) card.pivotY = pivotY
             if (abs(card.scaleX - scaleX) > PROPERTY_EPSILON) card.scaleX = scaleX
-            if (abs(card.scaleY - scaleY) > PROPERTY_EPSILON) card.scaleY = scaleY
+            // An off-centre pivot magnifies any scale error, so it needs the exact value.
+            if (abs(card.scaleY - scaleY) > PROPERTY_EPSILON || (heldBackY != 0f && card.scaleY != scaleY)) {
+                card.scaleY = scaleY
+            }
             if (abs(card.alpha - alpha) > PROPERTY_EPSILON) card.alpha = alpha
             if (card.transitionAlpha != 1f) card.transitionAlpha = 1f
             if (outer.getClipBounds(clipScratch) && clipScratch.isEmpty) {
@@ -935,7 +942,8 @@ class PillStackMorphController(
             // mBackgroundNormal from text via Row.updateClipping()); only apply when targets are provided.
             val tCount = slot.translationTargetRefs.size
             if (tCount > 0) {
-                val extraSinkY = computeCardMorphSinkY(i, p, currentDensity) - nsslSinkY
+                val extraSinkY = computeCardMorphSinkY(i, p, currentDensity) -
+                    computeCardMorphSinkY(0, pBase, currentDensity)
                 val appliedDeltaY = if (slot.scaleCompensatedTranslation) {
                     extraSinkY / max(MIN_SCALE_X, scaleX)
                 } else {
@@ -949,6 +957,37 @@ class PillStackMorphController(
                 }
             }
         }
+    }
+
+    /** Where the row rests on screen, without the morph's own sink. */
+    private fun restingScreenTop(outer: View): Float = nsslScreenTopPx + outer.top + outer.translationY
+
+    /** How far [slot] may sink by the time it has become the pill (progress 0). */
+    private fun fullSinkOf(slot: MorphCardSlot): Float {
+        val base = computeCardMorphSinkY(0, 0f, currentDensity)
+        val outer = slot.outerRowRef?.get() ?: return base
+        val height = if (slot.visibleHeightPx > 0) slot.visibleHeightPx else outer.height
+        if (height <= 0) return base
+        val top = restingScreenTop(outer)
+        return computeEffectiveSinkY(
+            baseSinkY = base,
+            cardCenterY = top + height * 0.5f,
+            cardBottom = top + height,
+            pillCenterY = pillBounds.centerY,
+            pillBottom = min(pillBounds.bottom, PillConstants.TARGET_PILL_SCREEN_BOTTOM)
+        )
+    }
+
+    private fun stackMinScaleX(firstSlot: MorphCardSlot): Float {
+        val outer = firstSlot.outerRowRef?.get() ?: return MIN_SCALE_X
+        if (firstSlot.visibleHeightPx <= 0 || firstSlot.visibleWidthPx <= 0) return MIN_SCALE_X
+        val cardCenterY = restingScreenTop(outer) + firstSlot.visibleHeightPx * 0.5f
+        return computeCardMinScaleX(
+            distanceToPillPx = pillBounds.centerY - cardCenterY,
+            pillWidthPx = pillBounds.width,
+            cardWidthPx = firstSlot.visibleWidthPx.toFloat(),
+            density = currentDensity
+        )
     }
 
     private fun adoptLiveNsslChildrenIfNeeded() {
@@ -1121,59 +1160,84 @@ class PillStackMorphController(
         }
     }
 
-    private fun resolveAnchorBounds(inputs: List<MorphCardInput>, allowFallback: Boolean) {
-        val topTolerance = 12f * currentDensity
-        val minGapAbovePill = 48f * currentDensity
-        for (i in inputs.indices) {
-            val input = inputs[i]
-            if (input.visibleWidthPx <= 0 || input.visibleHeightPx <= 0) continue
-            val top = input.screenTopPx
-            if (top >= currentShrunkMinY - topTolerance && top <= pillBounds.top - minGapAbovePill) {
-                val left = (currentScreenWidthPx - input.visibleWidthPx) * 0.5f
-                anchorBounds.set(left, top, left + input.visibleWidthPx, top + input.visibleHeightPx)
-                anchorCornerPx = STACK_CARD_CORNER_DP * currentDensity
-                usingFallbackAnchor = false
-                updateShellTargetBounds()
-                return
-            }
-        }
-        if (allowFallback) {
-            val marginH = FALLBACK_MARGIN_H_DP * currentDensity
-            val fallbackTop = currentShrunkMinY
-            val fallbackH = FALLBACK_CARD_HEIGHT_DP * currentDensity
-            anchorBounds.set(
-                marginH,
-                fallbackTop,
-                currentScreenWidthPx - marginH,
-                fallbackTop + fallbackH
-            )
-            anchorCornerPx = STACK_CARD_CORNER_DP * currentDensity
-            usingFallbackAnchor = true
-            updateShellTargetBounds()
+    private fun isAnchorTop(top: Float, nearPillAllowed: Boolean): Boolean {
+        if (top < currentShrunkMinY - ANCHOR_TOP_TOLERANCE_DP * currentDensity) return false
+        return if (nearPillAllowed) {
+            top < pillBounds.bottom
+        } else {
+            top <= pillBounds.top - ANCHOR_MIN_GAP_ABOVE_PILL_DP * currentDensity
         }
     }
 
+    private fun setCardAnchor(top: Float, widthPx: Int, heightPx: Int) {
+        val left = (currentScreenWidthPx - widthPx) * 0.5f
+        anchorBounds.set(left, top, left + widthPx, top + heightPx)
+        anchorCornerPx = STACK_CARD_CORNER_DP * currentDensity
+        updateShellTargetBounds()
+    }
+
+    /**
+     * A short stack can rest right above the pill, so its card is a valid anchor there too. While
+     * expanding ([expanding]) that spot may also be a stale NUMBER layout: use it, but keep refining.
+     */
+    private fun resolveAnchorBounds(inputs: List<MorphCardInput>, expanding: Boolean) {
+        var nearPill: MorphCardInput? = null
+        for (i in inputs.indices) {
+            val input = inputs[i]
+            if (input.visibleWidthPx <= 0 || input.visibleHeightPx <= 0) continue
+            if (isAnchorTop(input.screenTopPx, nearPillAllowed = !expanding)) {
+                usingFallbackAnchor = false
+                setCardAnchor(input.screenTopPx, input.visibleWidthPx, input.visibleHeightPx)
+                return
+            }
+            if (nearPill == null && isAnchorTop(input.screenTopPx, nearPillAllowed = true)) nearPill = input
+        }
+        usingFallbackAnchor = true
+        if (nearPill != null) {
+            setCardAnchor(nearPill.screenTopPx, nearPill.visibleWidthPx, nearPill.visibleHeightPx)
+            return
+        }
+        val marginH = FALLBACK_MARGIN_H_DP * currentDensity
+        val fallbackTop = currentShrunkMinY
+        anchorBounds.set(
+            marginH,
+            fallbackTop,
+            currentScreenWidthPx - marginH,
+            fallbackTop + FALLBACK_CARD_HEIGHT_DP * currentDensity
+        )
+        anchorCornerPx = STACK_CARD_CORNER_DP * currentDensity
+        updateShellTargetBounds()
+    }
+
     private fun maybeRefineAnchorBoundsFromLiveSlots() {
-        val topTolerance = 12f * currentDensity
-        val minGapAbovePill = 48f * currentDensity
+        var nearPill: MorphCardSlot? = null
+        var nearPillTop = 0f
         for (i in 0 until activeCardCount) {
             val slot = cardSlots[i]
             val outer = slot.outerRowRef?.get() ?: continue
             if (slot.visibleWidthPx <= 0 || slot.visibleHeightPx <= 0) continue
-            val liveTop = nsslScreenTopPx + outer.top + outer.translationY
-            if (liveTop >= currentShrunkMinY - topTolerance && liveTop <= pillBounds.top - minGapAbovePill) {
-                val left = (currentScreenWidthPx - slot.visibleWidthPx) * 0.5f
-                anchorBounds.set(left, liveTop, left + slot.visibleWidthPx, liveTop + slot.visibleHeightPx)
-                anchorCornerPx = STACK_CARD_CORNER_DP * currentDensity
+            val liveTop = restingScreenTop(outer)
+            if (isAnchorTop(liveTop, nearPillAllowed = false)) {
                 usingFallbackAnchor = false
-                updateShellTargetBounds()
-                morphWidthSpring.setTarget(shellTargetBounds.width, ColorOsSpring.MORPH_WIDTH)
-                morphHeightSpring.setTarget(shellTargetBounds.height, ColorOsSpring.MORPH_HEIGHT)
-                morphCornerSpring.setTarget(anchorCornerPx, ColorOsSpring.MORPH_CORNER)
-                morphYSpring.setTarget(shellTargetBounds.centerY, ColorOsSpring.MORPH_TRANSLATION_Y)
+                retargetShellToCard(liveTop, slot)
                 return
             }
+            if (nearPill == null && isAnchorTop(liveTop, nearPillAllowed = true)) {
+                nearPill = slot
+                nearPillTop = liveTop
+            }
         }
+        if (nearPill != null && abs(nearPillTop - anchorBounds.top) > ANCHOR_RETARGET_PX) {
+            retargetShellToCard(nearPillTop, nearPill)
+        }
+    }
+
+    private fun retargetShellToCard(top: Float, slot: MorphCardSlot) {
+        setCardAnchor(top, slot.visibleWidthPx, slot.visibleHeightPx)
+        morphWidthSpring.setTarget(shellTargetBounds.width, ColorOsSpring.MORPH_WIDTH)
+        morphHeightSpring.setTarget(shellTargetBounds.height, ColorOsSpring.MORPH_HEIGHT)
+        morphCornerSpring.setTarget(anchorCornerPx, ColorOsSpring.MORPH_CORNER)
+        morphYSpring.setTarget(shellTargetBounds.centerY, ColorOsSpring.MORPH_TRANSLATION_Y)
     }
 
     private fun restoreSingleSlot(slot: MorphCardSlot, restoreAlphaAndClipping: Boolean) {
@@ -1187,6 +1251,8 @@ class PillStackMorphController(
         slot.cardViewRef?.get()?.let { card ->
             if (card.scaleX != 1f) card.scaleX = 1f
             if (card.scaleY != 1f) card.scaleY = 1f
+            val centerY = (if (slot.visibleHeightPx > 0) slot.visibleHeightPx else card.height) * 0.5f
+            if (card.pivotY != centerY) card.pivotY = centerY
             if (restoreAlphaAndClipping) {
                 if (card.alpha != 1f) card.alpha = 1f
                 if (card.transitionAlpha != 1f) card.transitionAlpha = 1f
@@ -1285,9 +1351,17 @@ class PillStackMorphController(
         const val MIN_SCALE_X: Float = 0.82f
         const val MIN_SCALE_Y: Float = 0.86f
         const val MIN_CLAMPED_SCALE_X: Float = 0.80f
+        /** Narrowest a card gets when it is squeezed straight into the pill next to it. */
+        const val NEAR_PILL_MIN_SCALE_X: Float = 0.62f
+        const val NEAR_PILL_DISTANCE_DP: Float = 80f
+        private const val NEAR_PILL_FULL_SQUEEZE_DP = 40f
         const val MIN_CLAMPED_SCALE_Y: Float = 0.84f
 
         const val PROPERTY_EPSILON = 0.001f
+        private const val MAX_PIVOT_OFFSET_PX = 100_000f
+        private const val ANCHOR_TOP_TOLERANCE_DP = 12f
+        private const val ANCHOR_MIN_GAP_ABOVE_PILL_DP = 48f
+        private const val ANCHOR_RETARGET_PX = 1f
         private const val HANDOFF_DISTANCE = 0.015f
         private const val HANDOFF_VELOCITY = 0.15f
         private const val HANDOFF_OFFSET_PX = 2f
@@ -1367,8 +1441,44 @@ class PillStackMorphController(
             return cornerPx.coerceIn(0f, min(w, h) * 0.5f)
         }
 
-        fun computeCardMorphScaleX(p: Float): Float =
-            lerp(MIN_SCALE_X, 1.0f, p).coerceIn(MIN_CLAMPED_SCALE_X, 1.02f)
+        fun computeCardMorphScaleX(p: Float, minScaleX: Float = MIN_SCALE_X): Float =
+            lerp(minScaleX, 1.0f, p).coerceIn(minScaleX - (MIN_SCALE_X - MIN_CLAMPED_SCALE_X), 1.02f)
+
+        /**
+         * [baseSinkY] limited so that the card's centre stops at the pill's centre and its bottom
+         * never drops below the pill (the fingerprint ring sits right under it).
+         */
+        fun computeEffectiveSinkY(
+            baseSinkY: Float,
+            cardCenterY: Float,
+            cardBottom: Float,
+            pillCenterY: Float,
+            pillBottom: Float
+        ): Float {
+            val sink = min(baseSinkY, min(pillCenterY - cardCenterY, pillBottom - cardBottom))
+            return if (sink > 0f) sink else 0f
+        }
+
+        /** Scale a card ends at: the usual one, or close to the pill's own width when it is next to it. */
+        fun computeCardMinScaleX(
+            distanceToPillPx: Float,
+            pillWidthPx: Float,
+            cardWidthPx: Float,
+            density: Float
+        ): Float {
+            if (cardWidthPx <= 0f || density <= 0f) return MIN_SCALE_X
+            val nearness = ((NEAR_PILL_DISTANCE_DP - distanceToPillPx / density) /
+                (NEAR_PILL_DISTANCE_DP - NEAR_PILL_FULL_SQUEEZE_DP)).coerceIn(0f, 1f)
+            val squeezed = max(NEAR_PILL_MIN_SCALE_X, pillWidthPx / cardWidthPx).coerceAtMost(MIN_SCALE_X)
+            return lerp(MIN_SCALE_X, squeezed, nearness)
+        }
+
+        /** Pivot offset that makes a view scaled by [scaleY] appear shifted by [shiftY]. */
+        fun computePivotOffsetForShift(shiftY: Float, scaleY: Float): Float {
+            val shrink = 1f - scaleY
+            if (shiftY == 0f || shrink <= 0f) return 0f
+            return (shiftY / shrink).coerceIn(-MAX_PIVOT_OFFSET_PX, MAX_PIVOT_OFFSET_PX)
+        }
 
         fun computeCardMorphScaleY(p: Float): Float =
             lerp(MIN_SCALE_Y, 1.0f, p).coerceIn(MIN_CLAMPED_SCALE_Y, 1.02f)
@@ -1405,7 +1515,9 @@ class PillStackMorphController(
             // must have readable live content by the time NUMBER takes ownership.
             val start = if (collapsing) COLLAPSE_CONTENT_START_AT else EXPAND_CONTENT_ZERO_AT
             if (p <= COLLAPSE_CONTENT_FULL_AT) return 1f
-            return ((start - p) / (start - COLLAPSE_CONTENT_FULL_AT)).coerceIn(0f, 1f)
+            // Smoothstep: a linear ramp leaves the text half transparent for most of the landing.
+            val t = ((start - p) / (start - COLLAPSE_CONTENT_FULL_AT)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
         }
     }
 }

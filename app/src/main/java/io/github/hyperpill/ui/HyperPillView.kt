@@ -35,6 +35,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.hyperpill.anim.ColorOsSpring
+import io.github.hyperpill.anim.EarBadgeMotion
 import io.github.hyperpill.anim.MorphBounds
 import io.github.hyperpill.anim.MorphShellHost
 import io.github.hyperpill.anim.PillStackMorphController
@@ -182,6 +183,8 @@ class HyperPillView(
     private val appNotifBadgeGapPx = dp(6f).roundToInt()
     private val appNotifBadgeMinSizePx = dp(20f).roundToInt()
     private val appNotifBadgePadHPx = dp(5.5f).roundToInt()
+    private val earTravelPx = dp(12f)
+    private var lastMorphContentAlpha = 1f
     private val appNotifTitleTextPx = spScaled(13f)
     private val appNotifPreviewTextPx = spScaled(11.5f)
     private val appNotifBadgeTextPx = spScaled(11f)
@@ -986,6 +989,7 @@ class HyperPillView(
     /** Keep the real MiBlur surface and its content attached throughout the flight. */
     private fun beginCapsuleMorph() {
         isMorphVisualActive = true
+        lastMorphContentAlpha = 1f
         pendingCollapseMorph = false
         finishRenderNodeTransition()
         cancelMorphAndDragAnimations()
@@ -1045,6 +1049,7 @@ class HyperPillView(
         if (abs(contentRoot.scaleX - 1f / sx) > epsilon) contentRoot.scaleX = 1f / sx
         if (abs(contentRoot.scaleY - 1f / sy) > epsilon) contentRoot.scaleY = 1f / sy
         if (abs(contentRoot.alpha - contentAlpha) > epsilon) contentRoot.alpha = contentAlpha
+        syncEarBadgeWithMorph(contentAlpha)
         val localCorner = cornerRadiusPx / maxOf(sx, sy)
         if (abs(morphCornerOverridePx - localCorner) > epsilon) {
             morphCornerOverridePx = localCorner
@@ -1052,6 +1057,19 @@ class HyperPillView(
             pillCapsule.invalidateOutline()
         }
         updatePillVisualBounds()
+    }
+
+    /** The badge splits off as the capsule's content appears and merges back as it goes away. */
+    private fun syncEarBadgeWithMorph(contentAlpha: Float) {
+        val last = lastMorphContentAlpha
+        if (contentAlpha <= 0f) {
+            if (last > 0f || !activeSlot.isEarMerged) activeSlot.snapEarToMerged()
+        } else if (abs(contentAlpha - last) <= PillStackMorphController.PROPERTY_EPSILON) {
+            return
+        } else {
+            activeSlot.setEarMerged(merged = contentAlpha < last)
+        }
+        lastMorphContentAlpha = contentAlpha
     }
 
     /** The host's own alpha during a morph; the shell progress it normally follows is paused. */
@@ -1103,6 +1121,7 @@ class HyperPillView(
             currentShellProgress = 1f
             shellAlphaSpring.snapTo(1f)
             applyEffectiveViewAlpha()
+            activeSlot.setEarMerged(merged = false)
             updateActiveMediaAndChrono(currentCard, true)
             if (currentCardCount >= 2 && !isInAodAppearance) revealDotsTemporarily()
         } else {
@@ -1461,6 +1480,8 @@ class HyperPillView(
 
         if (inAod) {
             hideDotsImmediately()
+            slotA.snapEarToRest()
+            slotB.snapEarToRest()
             finishRenderNodeTransition()
             recycleVelocityTracker()
             glassBg.stopSpecularSheen()
@@ -1700,6 +1721,7 @@ class HyperPillView(
         outgoing.setEqualizerRunning(false)
         outgoing.setMarqueeSelected(false)
         outgoing.cancelCarouselSprings()
+        outgoing.snapEarToRest()
         outgoing.clearBlurImmediately()
         outgoing.visibility = View.VISIBLE
         outgoing.translationX = 0f
@@ -1724,6 +1746,7 @@ class HyperPillView(
         incoming.cancelCarouselSprings()
         incoming.clearBlurImmediately()
         incoming.bind(incomingCard)
+        incoming.snapEarToRest()
         incoming.refreshLiveChronometerNow()
         incoming.setEqualizerColor(currentBrightAccentColor)
         incoming.setEqualizerVisible(
@@ -2082,6 +2105,8 @@ class HyperPillView(
         slotB.clearBlurImmediately()
         slotA.setContentRevealAlpha(1.0f)
         slotB.setContentRevealAlpha(1.0f)
+        slotA.snapEarToRest()
+        slotB.snapEarToRest()
         shellAlphaSpring.snapTo(0f)
         shellContentBlurSpring.snapTo(0f)
         morphScaleXSpring.snapTo(1.0f)
@@ -2168,6 +2193,8 @@ class HyperPillView(
 
     private fun finalizeHiddenAfterMorph() {
         stopSpringLoop()
+        slotA.snapEarToRest()
+        slotB.snapEarToRest()
         finishRenderNodeTransition()
         if (visibility != View.GONE) visibility = View.GONE
         currentShellProgress = 0f
@@ -3111,6 +3138,9 @@ class HyperPillView(
         val slotAlphaSpring = Spring1D(1f, ColorOsSpring.CONTENT_NEW, valueThreshold = 0.002f)
         val slotBlurSpring = Spring1D(0f, ColorOsSpring.CONTENT_NEW, valueThreshold = 0.1f)
 
+        private val earMotion = EarBadgeMotion(earTravelPx)
+        val isEarMerged: Boolean get() = earMotion.isMerged
+
         private var currentArtworkBitmap: Bitmap? = null
         private var currentFocusIcon: Drawable? = null
         private var currentFocusIconBitmap: Bitmap? = null
@@ -3705,15 +3735,7 @@ class HyperPillView(
                 appNotifPreviewView.visibility = View.GONE
             }
 
-            if (group.count >= 2) {
-                val badgeText = if (group.count > 99) "99+" else group.count.toString()
-                if (appNotifCountBadge.text?.toString() != badgeText) {
-                    appNotifCountBadge.text = badgeText
-                }
-                appNotifCountBadge.visibility = View.VISIBLE
-            } else {
-                appNotifCountBadge.visibility = View.GONE
-            }
+            bindCountBadge(group)
 
             val bmp = group.appIconBitmap?.takeIf { !it.isRecycled }
             val iconChanged = currentAppNotifPkg != group.packageName ||
@@ -3759,6 +3781,85 @@ class HyperPillView(
                     appNotifIconView.setImageDrawable(NotificationBellIconDrawable(Color.WHITE))
                 }
             }
+        }
+
+        /** The badge only moves when the number changes on the card the user is already looking at. */
+        private fun bindCountBadge(group: PillCard.AppNotifGroup) {
+            val hadBadge = appNotifCountBadge.visibility == View.VISIBLE && !earMotion.isMerged
+            val animate = mayAnimateEar() &&
+                !isMorphVisualActive &&
+                isShowingState &&
+                (lastBoundCard as? PillCard.AppNotifGroup)?.packageName == group.packageName
+            if (group.count >= 2) {
+                val badgeText = if (group.count > 99) "99+" else group.count.toString()
+                val textChanged = appNotifCountBadge.text?.toString() != badgeText
+                if (textChanged) appNotifCountBadge.text = badgeText
+                setEarTakesSpace(true)
+                val wasGone = appNotifCountBadge.visibility != View.VISIBLE
+                appNotifCountBadge.visibility = View.VISIBLE
+                when {
+                    isMorphVisualActive -> Unit
+                    !animate -> earMotion.snapToRest()
+                    !hadBadge -> {
+                        if (wasGone) earMotion.snapToMerged()
+                        earMotion.split()
+                    }
+                    textChanged -> earMotion.pop()
+                }
+            } else if (hadBadge && animate) {
+                // Give its space to the text right away; the badge fades out over the text's end.
+                setEarTakesSpace(false)
+                earMotion.merge()
+            } else if (!earMotion.isMerged || !animate) {
+                appNotifCountBadge.visibility = View.GONE
+                if (!isMorphVisualActive) earMotion.snapToRest()
+            }
+            applyEarMotion()
+            ensureSpringLoopRunning()
+        }
+
+        private fun setEarTakesSpace(takesSpace: Boolean) {
+            val params = appNotifCountBadge.layoutParams as? LinearLayout.LayoutParams ?: return
+            val margin = if (takesSpace) appNotifBadgeGapPx else -appNotifCountBadge.width
+            if (params.marginStart == margin) return
+            params.marginStart = margin
+            appNotifCountBadge.layoutParams = params
+        }
+
+        private fun mayAnimateEar(): Boolean =
+            this === activeSlot &&
+                isAttachedToWindow &&
+                !isRenderNodeTransitionActive &&
+                !ColorOsSpring.isAodFxSuspended(isInAodAppearance, aodProgressSpring.value)
+
+        fun setEarMerged(merged: Boolean) {
+            if (earMotion.isMerged == merged) return
+            if (!mayAnimateEar()) {
+                snapEarToRest()
+                return
+            }
+            if (merged) earMotion.merge() else earMotion.split()
+            ensureSpringLoopRunning()
+        }
+
+        fun snapEarToMerged() {
+            earMotion.snapToMerged()
+            applyEarMotion()
+        }
+
+        fun snapEarToRest() {
+            earMotion.snapToRest()
+            if ((lastBoundCard as? PillCard.AppNotifGroup)?.let { it.count < 2 } == true) {
+                appNotifCountBadge.visibility = View.GONE
+            }
+            applyEarMotion()
+        }
+
+        private fun applyEarMotion() {
+            appNotifCountBadge.translationX = earMotion.translationX
+            appNotifCountBadge.scaleX = earMotion.scale
+            appNotifCountBadge.scaleY = earMotion.scale
+            appNotifCountBadge.alpha = earMotion.alpha
         }
 
         private fun bindNotifications(notif: PillCard.CollapsedNotifications) {
@@ -3893,7 +3994,8 @@ class HyperPillView(
         }
 
         fun hasActiveSpring(): Boolean {
-            return !transXSpring.isSettled || !slotAlphaSpring.isSettled || !slotBlurSpring.isSettled
+            return !transXSpring.isSettled || !slotAlphaSpring.isSettled || !slotBlurSpring.isSettled ||
+                !earMotion.isSettled
         }
 
         fun stepSprings(dtSeconds: Float): Boolean {
@@ -3925,6 +4027,16 @@ class HyperPillView(
                 }
                 syncSlotRenderBlur()
                 if (running) anyActive = true
+            }
+            if (!earMotion.isSettled) {
+                if (earMotion.step(dtSeconds)) {
+                    anyActive = true
+                    applyEarMotion()
+                } else if (earMotion.isMerged && !isMorphVisualActive) {
+                    snapEarToRest()
+                } else {
+                    applyEarMotion()
+                }
             }
             return anyActive
         }

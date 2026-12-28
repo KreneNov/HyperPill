@@ -232,6 +232,12 @@ object ColorOsSpring {
     /** `k = 157.91, ζ = 0.60` — Horizontal bounce when pill first appears. */
     val APPEAR_WIDTH: SpringSpec = SpringSpec(bounce = 0.40f, response = 0.50f)
 
+    /** `k = 171.35, ζ = 0.70` — `EarTransX`: count badge splitting from / merging into the capsule. */
+    val EAR_TRANS_X: SpringSpec = SpringSpec(bounce = 0.30f, response = 0.48f)
+
+    /** `k = 171.35, ζ = 0.55` — `topRightBadge` pop scale. */
+    val EAR_BADGE_SCALE: SpringSpec = SpringSpec(bounce = 0.45f, response = 0.48f)
+
     /** `k = 322.27, ζ = 1.00` — Outgoing card blur-slide exit. */
     val CONTENT_OLD: SpringSpec = SpringSpec(bounce = 0.0f, response = 0.35f)
 

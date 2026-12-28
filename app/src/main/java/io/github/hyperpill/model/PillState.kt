@@ -183,6 +183,8 @@ class PillRuntimeState {
     // Keyguard / SystemUI context state
     @Volatile var barState: Int = PillConstants.BAR_STATE_KEYGUARD
     @Volatile var goingToFullShade: Boolean = false
+    /** Held between an unlock from the pill and the lockscreen being really gone. */
+    val unlockReleaseGate = UnlockReleaseGate()
     @Volatile var isBouncerShowing: Boolean = false
     @Volatile var hideAmount: Float = 0f
     @Volatile var dozeAmount: Float = 0f
@@ -790,6 +792,7 @@ class PillRuntimeState {
      */
     fun shouldSuppressLockscreenCards(nowMs: Long = SystemClock.uptimeMillis()): Boolean {
         if (coreHooksFailed || !preferredLockscreenCollapsed) return false
+        if (unlockReleaseGate.isHeldAt(nowMs)) return true
         if (!hasAnyLockscreenContent) return false
         if (barState == PillConstants.BAR_STATE_SHADE) return false
         if ((barState == PillConstants.BAR_STATE_SHADE_LOCKED || goingToFullShade) && !isControlCenterVisible) {

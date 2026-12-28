@@ -400,7 +400,7 @@ class GlassPillBackgroundDrawable(
     private var isPressedState: Boolean = false
     private var aodProgress: Float = 0f
     private var awakeFillColor: Int = Color.TRANSPARENT
-    private var awakeBorderAlpha: Int = 255
+    private var aodBorderAlpha: Int = 255
     private var customAlpha: Int = 255
     private var liquidGlassEnabled: Boolean = true
     private var edgeSheenEnabled: Boolean = true
@@ -604,6 +604,8 @@ class GlassPillBackgroundDrawable(
         applyShaderMatrices()
     }
 
+    private fun white(alpha: Int): Int = Color.argb(alpha, 255, 255, 255)
+
     /** Allocates unit-space shaders only on palette/config changes, never during 120Hz bounds morphing. */
     private fun rebuildPaletteShaders() {
         sheenShader = LinearGradient(
@@ -611,26 +613,32 @@ class GlassPillBackgroundDrawable(
             0f,
             0f,
             1f,
+            // CapsuleInnerShadowGroup: a white glow hugging the inner edge, pushed down from the top.
             intArrayOf(
-                Color.argb(if (blurEnabled) 56 else 42, 255, 255, 255),
-                Color.argb(10, 255, 255, 255),
-                Color.TRANSPARENT
+                white(if (blurEnabled) 76 else 58),
+                white(if (blurEnabled) 40 else 30),
+                white(10),
+                white(3),
+                white(if (blurEnabled) 18 else 13)
             ),
-            floatArrayOf(0f, 0.45f, 1f),
+            floatArrayOf(0f, 0.10f, 0.45f, 0.86f, 1f),
             Shader.TileMode.CLAMP
         )
         sheenPaint.shader = sheenShader
 
-        awakeBorderAlpha = if (isColorLight) 88 else 112
-        val topBorderColor = Color.argb(awakeBorderAlpha, 255, 255, 255)
-        val bottomBorderColor = Color.argb(if (isColorLight) 34 else 48, 255, 255, 255)
+        // CapsuleStrokeLineGroup: solid at both edges, falling off fast in between, which reads as
+        // a crisp rim instead of an evenly faded outline.
+        aodBorderAlpha = if (isColorLight) 88 else 112
+        val nearEdge = white(if (isColorLight) 84 else 100)
+        val between = white(if (isColorLight) 22 else 28)
+        val farEdge = white(if (isColorLight) 48 else 58)
         borderShader = LinearGradient(
             0f,
             0f,
             0f,
             1f,
-            topBorderColor,
-            bottomBorderColor,
+            intArrayOf(nearEdge, nearEdge, between, between, farEdge, farEdge),
+            floatArrayOf(0f, 0.04f, 0.16f, 0.90f, 0.96f, 1f),
             Shader.TileMode.CLAMP
         )
         borderPaint.shader = borderShader
@@ -719,7 +727,7 @@ class GlassPillBackgroundDrawable(
         fillPaint.color = blendArgb(awakeFillColor, AOD_FILL_COLOR, aodProgress)
         fillPaint.alpha = (fillPaint.alpha * customAlpha) / 255
         sheenPaint.alpha = (255f * stroke * opacity).roundToInt()
-        borderPaint.alpha = (awakeBorderAlpha * (stroke + restingAodStroke) * opacity).roundToInt()
+        borderPaint.alpha = ((255f * stroke + aodBorderAlpha * restingAodStroke) * opacity).roundToInt()
 
         canvas.drawRoundRect(fillRect, fillRadius, fillRadius, fillPaint)
 

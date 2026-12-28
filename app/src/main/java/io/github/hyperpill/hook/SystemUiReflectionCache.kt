@@ -349,11 +349,15 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
     private val fieldPanelClockInjector: Field? = findFieldOrNull(panelControllerClass, "keyguardClockInjector")
     private val fieldPanelBouncerShowing: Field? = findFieldOrNull(panelControllerClass, "keyguardBouncerShowing")
     private val fieldPanelScaleAndAlpha: Field? = findFieldOrNull(panelControllerClass, "_scaleAndAlpha")
+    private val fieldPanelKeyguardState: Field? = findFieldOrNull(panelControllerClass, "keyguardStateController")
 
     // Chronometer internal started state (for accurate Pause detection; never use mRunning)
     private val fieldChronometerStarted: Field? = findFieldOrNull(Chronometer::class.java, "mStarted")
 
     // Lazy runtime-type caches (populated once per concrete class, never re-searched)
+    private val keyguardGoingAwayCache = ConcurrentHashMap<Class<*>, Any>()
+    private val keyguardFadingAwayCache = ConcurrentHashMap<Class<*>, Any>()
+    private val miKeyguardFadingAwayCache = ConcurrentHashMap<Class<*>, Any>()
     private val delegateFieldCache = ConcurrentHashMap<Class<*>, Any>()
     private val getValueMethodCache = ConcurrentHashMap<Class<*>, Any>()
     private val goingToFullShadeCache = ConcurrentHashMap<Class<*>, Any>()
@@ -1093,6 +1097,18 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
         val pair = readFlowValue(safeGet(fieldPanelScaleAndAlpha, panelCtrl)) ?: return null
         val m = methodPairGetSecond ?: return null
         return runCatching { (m.invoke(pair) as? Number)?.toFloat() }.getOrNull()
+    }
+
+    /** Whether the keyguard exit transition is still running, or `null` if this ROM hides the flags. */
+    fun isKeyguardExitRunning(panelCtrl: Any): Boolean? {
+        val keyguardState = safeGet(fieldPanelKeyguardState, panelCtrl) ?: return null
+        val clazz = keyguardState.javaClass
+        val goingAway = getCachedField(keyguardGoingAwayCache, clazz, "mKeyguardGoingAway") ?: return null
+        return safeGetBoolean(goingAway, keyguardState, false) ||
+            safeGetBoolean(getCachedField(keyguardFadingAwayCache, clazz, "mKeyguardFadingAway"), keyguardState, false) ||
+            safeGetBoolean(
+                getCachedField(miKeyguardFadingAwayCache, clazz, "mMiKeyguardFadingAway"), keyguardState, false
+            )
     }
 
     fun isPanelBouncerShowing(panelCtrl: Any): Boolean? {

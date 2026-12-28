@@ -58,7 +58,7 @@ import java.util.WeakHashMap
 import kotlin.math.abs
 
 /**
- * Coordinates event-driven HyperOS SystemUI hooks (v3.0.0).
+ * Coordinates event-driven HyperOS SystemUI hooks (v3.0.1).
  *
  * Key invariants enforced:
  * 1. Zero hot-path hooks (ViewState.applyToView completely removed) and zero reflection /
@@ -207,6 +207,11 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     }
     private var pendingExpandFallbackToken: Long = 0L
     private val morphCardInputs = ArrayList<MorphCardInput>(PillStackMorphController.MAX_CARD_SLOTS)
+    private var unlockHoldReason = ""
+    private var unlockHoldResetsScroll = false
+    private val unlockReleaseTick = Runnable {
+        HyperLogger.safeRun("unlockReleaseTick") { onUnlockReleaseTick() }
+    }
     private val morphSafetyWatchdogRunnable = Runnable {
         HyperLogger.safeRun("morphSafetyWatchdog") {
             val morphState = morphController.state
@@ -795,7 +800,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         installFocusNotificationHooks()
         installOptionalMediaControlPanelHooks()
 
-        HyperLogger.i("All HyperPill v3.0.0 event-driven hooks installed successfully")
+        HyperLogger.i("All HyperPill v3.0.1 event-driven hooks installed successfully")
     }
 
     private fun ensureConfigReceiverRegistered(context: Context) {
@@ -1763,11 +1768,16 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                         lastObservedBarState = nextState
                         state.barState = nextState
                         if (nextState != PillConstants.BAR_STATE_SHADE) {
+                            cancelUnlockReleaseHold("barState=$nextState")
                             unlockedShadeReleasedClean = false
                         }
                         if (nextState == PillConstants.BAR_STATE_SHADE) {
                             if (prevBarState != PillConstants.BAR_STATE_SHADE) {
-                                handleEnterUnlockedShade("barState $prevBarState->0", resetOwnScrollIfNeeded = true)
+                                handleEnterUnlockedShade(
+                                    "barState $prevBarState->0",
+                                    fromBarState = prevBarState,
+                                    resetOwnScrollIfNeeded = true
+                                )
                             } else {
                                 ensureUnlockedShadeReleased("barState=0", allowScrollResetOnStuck = true)
                                 scheduleRender()
@@ -3028,7 +3038,11 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                 if (lastObservedBarState == PillConstants.BAR_STATE_SHADE) {
                     ensureUnlockedShadeReleased("bouncerUnlock:$reason")
                 } else {
-                    handleEnterUnlockedShade("bouncerUnlock:$reason", resetOwnScrollIfNeeded = true)
+                    handleEnterUnlockedShade(
+                        "bouncerUnlock:$reason",
+                        fromBarState = lastObservedBarState,
+                        resetOwnScrollIfNeeded = true
+                    )
                 }
             }
             return
@@ -5017,6 +5031,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         pendingExpandFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingExpandFallbackRunnable = null
         mainHandler.removeCallbacks(morphSafetyWatchdogRunnable)
+        cancelUnlockReleaseHold("cancelPendingRunnables")
         mainHandler.removeCallbacks(delayedMediaScan1)
         mainHandler.removeCallbacks(delayedMediaScan2)
         mainHandler.removeCallbacks(delayedFocusScan1)
@@ -5468,6 +5483,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     private fun shouldSuppressNonFocusNormalRows(nowMs: Long = SystemClock.uptimeMillis()): Boolean {
         if (!state.shouldSuppressLockscreenCards(nowMs)) return false
         val onKeyguardOrSleepOrAod = state.barState == PillConstants.BAR_STATE_KEYGUARD ||
+            state.unlockReleaseGate.isHeldAt(nowMs) ||
             state.isInFullAod ||
             state.isGoingToSleep ||
             !state.isDeviceInteractive
@@ -6386,8 +6402,91 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             (powerManager?.isInteractive != false)
     }
 
+    /**
+     * How much of the lockscreen is still on screen. HyperOS freezes its own panel alpha during an
+     * unlock animation and fades the root instead, so both have to be read live.
+     */
+    private fun readLiveLockscreenAlpha(): Float {
+        if (windowRootRef?.get()?.isShown != true) return 0f
+        val root = keyguardRootRef?.get() ?: return 0f
+        if (!root.isShown) return 0f
+        val panelAlpha = panelControllerRef?.get()?.let { refl.getPanelScaleAndAlphaSecond(it) } ?: 1f
+        return minOf(panelAlpha, root.alpha * root.transitionAlpha).coerceIn(0f, 1f)
+    }
+
+    private fun beginUnlockReleaseHold(reason: String, fromBarState: Int, inPill: Boolean, resetScroll: Boolean): Boolean {
+        if (state.coreHooksFailed || state.goingToFullShade || Looper.myLooper() != Looper.getMainLooper()) return false
+        val gate = state.unlockReleaseGate
+        if (gate.isHeld) return true
+        val alpha = readLiveLockscreenAlpha()
+        if (!gate.begin(
+                nowMs = SystemClock.uptimeMillis(),
+                leavingKeyguard = fromBarState == PillConstants.BAR_STATE_KEYGUARD,
+                inPill = inPill,
+                lockscreenAlpha = alpha
+            )
+        ) {
+            return false
+        }
+        unlockHoldReason = reason
+        unlockHoldResetsScroll = resetScroll
+        unlockedShadeReleasedClean = false
+        mainHandler.removeCallbacks(unlockReleaseTick)
+        mainHandler.postDelayed(unlockReleaseTick, UNLOCK_HOLD_POLL_MS)
+        HyperLogger.d { "Unlock from pill ($reason): stack stays hidden, lockscreen alpha=$alpha" }
+        return true
+    }
+
+    private fun onUnlockReleaseTick() {
+        val gate = state.unlockReleaseGate
+        if (!gate.isHeld) return
+        val liveBarState = resolveLiveBarState(resolveContainerViewModel())
+        if (liveBarState != PillConstants.BAR_STATE_SHADE) {
+            cancelUnlockReleaseHold("tick:barState=$liveBarState")
+            scheduleRender()
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        val exitRunning = panelControllerRef?.get()?.let { refl.isKeyguardExitRunning(it) }
+        if (gate.shouldRelease(now, readLiveLockscreenAlpha(), exitRunning)) {
+            finishUnlockReleaseHold()
+            return
+        }
+        // HyperOS leaves NUMBER on its own during the unlock and can bring rows back.
+        refreshContainerAndPowerState()
+        ensureCardsSuppressedBeforeClockStretch(now)
+        mainHandler.postDelayed(unlockReleaseTick, UNLOCK_HOLD_POLL_MS)
+    }
+
+    private fun finishUnlockReleaseHold() {
+        cancelUnlockReleaseHold("lockscreenGone")
+        releaseCollapsedNumStateIfNeeded(
+            reason = unlockHoldReason,
+            allowClickShowList = false,
+            resetOwnScrollIfNeeded = unlockHoldResetsScroll
+        )
+        restoreAllMiMediaViews(miMediaContainerRef?.get())
+        restoreAllFocusRows(ignoreMorphGuard = true)
+        restoreAllNormalRows(ignoreMorphGuard = true)
+        restoreAllLiveNsslChildren()
+        scheduleRender()
+    }
+
+    /** Drops the hold without touching any row; whoever cancels decides what the rows do next. */
+    private fun cancelUnlockReleaseHold(reason: String) {
+        mainHandler.removeCallbacks(unlockReleaseTick)
+        if (!state.unlockReleaseGate.isHeld) return
+        state.unlockReleaseGate.clear()
+        HyperLogger.d { "Unlock hold ended ($reason)" }
+    }
+
     private fun ensureUnlockedShadeReleased(reason: String, allowScrollResetOnStuck: Boolean = false) {
         if (!isAwakeInteractiveForShadeRelease()) return
+        if (state.unlockReleaseGate.isHeld) {
+            val stillLeaving = state.unlockReleaseGate.isHeldAt(SystemClock.uptimeMillis())
+            if (stillLeaving && state.barState != PillConstants.BAR_STATE_SHADE_LOCKED && !state.goingToFullShade) return
+            cancelUnlockReleaseHold(reason)
+        }
         if (morphController.isActive) {
             abortMorphTransition(restoreCardTransforms = true, reason = "shadeRelease:$reason")
         }
@@ -6431,7 +6530,16 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         }
     }
 
-    private fun handleEnterUnlockedShade(reason: String, resetOwnScrollIfNeeded: Boolean) {
+    private fun handleEnterUnlockedShade(reason: String, fromBarState: Int, resetOwnScrollIfNeeded: Boolean) {
+        // Read before the flags below are reset: this is what the user was looking at.
+        val wasInPill = state.preferredLockscreenCollapsed && (
+            state.isContainerInNumberState ||
+                state.syntheticLowPriorityCollapseActive ||
+                state.syntheticSwipeCollapseActive ||
+                isMiMediaSuppressed ||
+                hasSuppressedFocusRows ||
+                hasSuppressedNormalRows
+            )
         wakeForcedAwakeUntilMs = 0L
         bouncerDismissGraceUntilMs = 0L
         ccDismissGraceUntilMs = 0L
@@ -6482,6 +6590,13 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         state.userExpandingStackUntilMs = 0L
         mainHandler.removeCallbacks(delayedWakeDisplayGraceExpiry)
         mainHandler.removeCallbacks(delayedAodHandoffCheck)
+        if (beginUnlockReleaseHold(reason, fromBarState, wasInPill, resetOwnScrollIfNeeded)) {
+            abortMorphTransition(restoreCardTransforms = false, reason = "enterUnlockedShade:$reason")
+            pillViewRef?.get()?.hideImmediately()
+            syncLockscreenCardsSuppression(SystemClock.uptimeMillis(), forceMediaScan = false)
+            scheduleRender()
+            return
+        }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             abortMorphTransition(restoreCardTransforms = true, reason = "enterUnlockedShade:$reason")
             pillViewRef?.get()?.hideImmediately()
@@ -6507,6 +6622,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     }
 
     private fun handleEnterLockscreenOrSleep(reason: String, isSleepEvent: Boolean) {
+        cancelUnlockReleaseHold(reason)
         val now = SystemClock.uptimeMillis()
         if (isSleepEvent &&
             state.isGoingToSleep &&
@@ -6725,7 +6841,11 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         syncMagazineAndBarState(controller)
         if (nextBar == PillConstants.BAR_STATE_SHADE) {
             if (prevBar != PillConstants.BAR_STATE_SHADE) {
-                handleEnterUnlockedShade("syncControllerState $prevBar->0", resetOwnScrollIfNeeded = true)
+                handleEnterUnlockedShade(
+                    "syncControllerState $prevBar->0",
+                    fromBarState = prevBar,
+                    resetOwnScrollIfNeeded = true
+                )
             } else {
                 ensureUnlockedShadeReleased("syncControllerState(0)")
             }
@@ -7988,6 +8108,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         const val STACK_SCRUB_COMMIT_VEL_PX_S = 1200f
         const val MAX_SCRUB_VELOCITY_PX_S = 6000f
         const val MORPH_SAFETY_WATCHDOG_MS = 850L
+        const val UNLOCK_HOLD_POLL_MS = 16L
         const val CLOCK_EARLY_STRETCH_ENTER_PROGRESS = 0.65f
         const val CLOCK_EARLY_STRETCH_EXIT_PROGRESS = 0.72f
         const val CLOCK_SCRUB_MIN_DELTA_PX = 0.75f
