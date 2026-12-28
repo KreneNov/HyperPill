@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.HyperPill" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#5B9BFF</item>
+        <item name="colorOnPrimary">#071326</item>
+        <item name="colorSecondary">#8E7BFF</item>
+        <item name="colorOnSecondary">#100A26</item>
+        <item name="colorSurface">#161A24</item>
+        <item name="colorOnSurface">#F2F5FA</item>
+        <item name="colorSurfaceVariant">#1F2533</item>
+        <item name="colorOnSurfaceVariant">#9AA5BA</item>
+        <item name="colorOutline">#26FFFFFF</item>
+        <item name="colorOutlineVariant">#1AFFFFFF</item>
+        <item name="android:windowBackground">#0B0D12</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+    </style>
+</resources>

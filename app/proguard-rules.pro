@@ -1,0 +1,2 @@
+-keep class io.github.hyperpill.hook.MainHook { *; }
+-keep class io.github.hyperpill.** { *; }
