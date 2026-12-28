@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -45,6 +46,8 @@ import io.github.hyperpill.config.HyperPillConfig
 import io.github.hyperpill.model.MediaSnapshot
 import io.github.hyperpill.model.PillCard
 import io.github.hyperpill.model.PillConstants
+import io.github.hyperpill.model.PillPlacementResolver
+import io.github.hyperpill.model.PillPlacementResult
 import io.github.hyperpill.util.HyperLogger
 import java.util.Locale
 import kotlin.math.abs
@@ -55,7 +58,8 @@ import kotlin.math.roundToInt
 class HyperPillView(
     context: Context,
     private val callbacks: Callbacks,
-    initialConfig: HyperPillConfig = HyperPillConfig.DEFAULT
+    initialConfig: HyperPillConfig = HyperPillConfig.DEFAULT,
+    private var placement: PillPlacementResult = PillPlacementResolver.DEFAULT
 ) : FrameLayout(context), MorphShellHost {
 
     interface Callbacks {
@@ -68,13 +72,15 @@ class HyperPillView(
         fun onSwipeCycleCard(forward: Boolean)
         fun onElasticDragChanged()
         fun onLayoutReadyForClamp()
+        fun onDisplayConfigurationChanged()
         fun computeFastLiveAlpha(): Float
         fun onRequestCoalescedRender()
         fun hasShouldShowMismatch(viewShowing: Boolean, fastLiveAlpha: Float): Boolean
         fun isPreDrawAlphaWatchNeeded(viewVisible: Boolean, inDirectAlphaLock: Boolean): Boolean
     }
 
-    private val density = context.resources.displayMetrics.density
+    /** Every size below is derived from this once: a new density needs a new view. */
+    val density: Float = context.resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val swipeExpandThresholdPx = dp(24f)
     private val morphCollapseOffsetYPx = dp(50f)
@@ -82,14 +88,12 @@ class HyperPillView(
     private val glassBorderStrokePx = dp(0.85f)
 
     private var activeConfig: HyperPillConfig = initialConfig.sanitized()
-    private val screenWidthPx = context.resources.displayMetrics.widthPixels
-    private val screenHeightPx = context.resources.displayMetrics.heightPixels
 
     private var configuredBlurRadiusPx: Int = activeConfig.backgroundBlurRadiusPx
     private var aodTargetAlpha: Float = activeConfig.aodTargetAlpha
 
-    // ColorOS 17 short & thick capsule proportions (default 45dp -> 135px on Xiaomi 14 1200x2670)
-    override var capsuleHeightPx: Int = computeCapsuleHeightPx(activeConfig.pillHeightDp)
+    // ColorOS 17 short & thick capsule proportions (45dp by default)
+    override var capsuleHeightPx: Int = computeCapsuleHeightPx(activeConfig, density)
         private set
 
     // External Container Morphing visual mode (driven by PillStackMorphController)
@@ -305,6 +309,7 @@ class HyperPillView(
 
     private var restingTranslationY = 0f
     private var maxAllowedTranslationY = Float.MAX_VALUE
+    private var minAllowedTranslationY = -Float.MAX_VALUE
     private var hasRestingY = false
     private var pendingCollapseMorph = false
 
@@ -684,23 +689,14 @@ class HyperPillView(
         applyPressScale(1.0f)
     }
 
-    private fun computeCapsuleHeightPx(heightDp: Int): Int {
-        val raw = dp(heightDp.toFloat()).roundToInt()
-        return if (heightDp == HyperPillConfig.DEFAULT_PILL_HEIGHT_DP && screenHeightPx in 2400..2900) {
-            dp(45f).toInt().coerceIn(134, 140)
-        } else {
-            raw
-        }
-    }
-
     private fun computeMinPillWidthPx(config: HyperPillConfig): Int {
-        return minOf(dp(config.pillMinWidthDp.toFloat()).roundToInt(), (screenWidthPx * 0.48f).toInt())
+        return minOf(computeMinWidthPx(config, density), (placement.screenWidthPx * 0.48f).toInt(), placement.maxPillWidthPx)
     }
 
     private fun computeMaxPillWidthPx(config: HyperPillConfig, minW: Int): Int {
         return maxOf(
             minW,
-            minOf(dp(config.pillMaxWidthDp.toFloat()).roundToInt(), (screenWidthPx * MAX_SCREEN_WIDTH_FRACTION).toInt())
+            minOf(dp(config.pillMaxWidthDp.toFloat()).roundToInt(), placement.maxPillWidthPx)
         )
     }
 
@@ -710,14 +706,14 @@ class HyperPillView(
 
     private fun computeWidthMaxBoundPx(maxW: Int): Int {
         return minOf(
-            (screenWidthPx * MAX_SCREEN_WIDTH_FRACTION).toInt(),
+            placement.maxPillWidthPx,
             (maxW * WIDTH_OVERSHOOT_ALLOWANCE_RATIO).roundToInt()
         ).coerceAtLeast(maxW)
     }
 
     private fun computeOuterContainerWidthPx(maxW: Int): Int {
         return minOf(
-            (screenWidthPx * MAX_SCREEN_WIDTH_FRACTION).toInt(),
+            placement.maxPillWidthPx,
             (maxW * OUTER_CONTAINER_HEADROOM_RATIO).roundToInt()
         ).coerceAtLeast(maxW)
     }
@@ -819,8 +815,25 @@ class HyperPillView(
         val sanitized = config.sanitized()
         if (sanitized == activeConfig) return
         activeConfig = sanitized
+        applyActiveConfig()
+    }
 
-        capsuleHeightPx = computeCapsuleHeightPx(sanitized.pillHeightDp)
+    /** Takes over new screen geometry; the sizes only change when the width limit does. */
+    fun applyPlacement(next: PillPlacementResult) {
+        if (next == placement) return
+        val resized = next.maxPillWidthPx != placement.maxPillWidthPx || next.screenWidthPx != placement.screenWidthPx
+        placement = next
+        if (resized) applyActiveConfig()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        callbacks.onDisplayConfigurationChanged()
+    }
+
+    private fun applyActiveConfig() {
+        val sanitized = activeConfig
+        capsuleHeightPx = computeCapsuleHeightPx(sanitized, density)
         minPillWidthPx = computeMinPillWidthPx(sanitized)
         maxPillWidthPx = computeMaxPillWidthPx(sanitized, minPillWidthPx)
         updateWidthBounds()
@@ -975,9 +988,10 @@ class HyperPillView(
         if (!isAttachedToWindow || !hasRestingY || width <= 0 || height <= 0) return false
         getLocationOnScreen(tempLocation)
         val restingTop = (tempLocation[1] - translationY) + restingTranslationY
-        val restingBottom = (restingTop + capsuleHeightPx).coerceAtMost(PillConstants.MAX_PILL_SCREEN_BOTTOM)
+        val restingBottom = (restingTop + capsuleHeightPx).coerceAtMost(placement.maxBottomPx)
         val actualTop = restingBottom - capsuleHeightPx
-        if (restingBottom !in 1200f..PillConstants.MAX_PILL_SCREEN_BOTTOM || actualTop <= 1000f) {
+        // A pill resting in the upper part of the screen means the layout is not ready yet.
+        if (actualTop <= placement.screenHeightPx * MIN_RESTING_TOP_FRACTION) {
             return false
         }
         val pillW = targetMorphPillWidthPx.toFloat().coerceAtLeast(1f)
@@ -1265,15 +1279,17 @@ class HyperPillView(
 
     /**
      * Decouples resting anchor clamping from Spatial Morph translationY animations.
-     * Always enforces transYSpring.maxValue = maxAllowedY so spring overshoot can never
-     * enter the Xiaomi 14 UDFPS sensor region (udfpsBounds.top = 2282px).
+     * Always enforces [minAllowedY]..[maxAllowedY] on transYSpring so spring overshoot can never
+     * enter the fingerprint sensor, whichever side of it the pill is on.
      */
-    fun updateRestingTranslationY(restingY: Float, maxAllowedY: Float) {
+    fun updateRestingTranslationY(restingY: Float, maxAllowedY: Float, minAllowedY: Float) {
         maxAllowedTranslationY = maxAllowedY
+        minAllowedTranslationY = minAllowedY
         val clampedResting = minOf(restingY, maxAllowedY)
         val prevResting = restingTranslationY
         val hadResting = hasRestingY
         hasRestingY = true
+        transYSpring.minValue = minAllowedY
         transYSpring.maxValue = maxAllowedY
 
         if (!hadResting || abs(clampedResting - prevResting) >= 2f) {
@@ -2328,7 +2344,7 @@ class HyperPillView(
         shellContentBlurSpring.setParams(BLUR_SETTLE_STIFFNESS, BLUR_SETTLE_DAMPING)
 
         if (!wasMidFlight) {
-            val startY = (targetY - morphCollapseOffsetYPx).coerceAtMost(maxAllowedTranslationY)
+            val startY = (targetY - morphCollapseOffsetYPx).coerceIn(minAllowedTranslationY, maxAllowedTranslationY)
             translationY = startY
             transYSpring.snapTo(startY)
             scaleX = COLLAPSE_START_SCALE_X
@@ -2401,7 +2417,7 @@ class HyperPillView(
         }
 
         val anchorY = if (hasRestingY) restingTranslationY else translationY
-        val targetExpandY = (anchorY - morphExpandOffsetYPx).coerceAtMost(maxAllowedTranslationY)
+        val targetExpandY = (anchorY - morphExpandOffsetYPx).coerceIn(minAllowedTranslationY, maxAllowedTranslationY)
 
         transYSpring.setParams(EXPAND_MOTION_STIFFNESS, EXPAND_MOTION_DAMPING)
         morphScaleXSpring.setParams(EXPAND_MOTION_STIFFNESS, EXPAND_MOTION_DAMPING)
@@ -2586,8 +2602,7 @@ class HyperPillView(
     }
 
     private fun isProtectedUdfpsTouch(rawX: Float, rawY: Float): Boolean {
-        return rawY > PillConstants.MAX_PILL_SCREEN_BOTTOM ||
-            PillConstants.UDFPS_BOUNDS.contains(rawX.toInt(), rawY.toInt())
+        return rawY > placement.maxBottomPx || placement.safeFodExclusionRect.contains(rawX, rawY)
     }
 
     private fun requestDisallowInterceptAllParents(disallow: Boolean) {
@@ -4142,7 +4157,15 @@ class HyperPillView(
         private const val DRAG_RETURN_DAMPING = 0.84f
 
         // Dynamic width morph bounds (never exceeds 86% screen width)
-        private const val MAX_SCREEN_WIDTH_FRACTION = 0.86f
+
+        fun computeCapsuleHeightPx(config: HyperPillConfig, density: Float): Int =
+            (config.pillHeightDp * density).roundToInt()
+
+        private const val MIN_RESTING_TOP_FRACTION = 0.375f
+
+        fun computeMinWidthPx(config: HyperPillConfig, density: Float): Int =
+            (config.pillMinWidthDp * density).roundToInt()
+
         private const val APPEAR_WIDTH_START_RATIO = 0.78f
         private const val APPEAR_WIDTH_MIN_RATIO = 0.72f
         private const val WIDTH_OVERSHOOT_ALLOWANCE_RATIO = 1.10f
@@ -4162,7 +4185,11 @@ class HyperPillView(
         private const val MAX_INCOMING_VEL_TRANSFER_PX_S = 900f
 
         // Hit-test vertical padding only (strictly ZERO horizontal padding outside visible shell)
-        internal const val VERTICAL_TOUCH_PAD_DP = 4f
+        /** Top of the layout from getLocationOnScreen, which includes the view's own translation and scale. */
+        internal fun layoutScreenTop(locationY: Float, translationY: Float, pivotY: Float, scaleY: Float): Float =
+            locationY - translationY - pivotY * (1f - scaleY)
+
+        internal const val VERTICAL_TOUCH_PAD_DP = PillPlacementResolver.TOUCH_PAD_DP
 
         // 120Hz RenderNode blur-slide optimization (quantized 1.0px steps, cleared when < 0.8px)
         private const val BLUR_SETTLE_STIFFNESS = 360f

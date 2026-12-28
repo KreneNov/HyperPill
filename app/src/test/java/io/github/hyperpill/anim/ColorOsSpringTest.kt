@@ -1,7 +1,6 @@
 package io.github.hyperpill.anim
 
 import android.view.View
-import io.github.hyperpill.model.PillConstants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -306,7 +305,7 @@ class ColorOsSpringTest {
             override fun onRequestUpdateClipping(outerRow: View) = Unit
             override fun onMorphStateChanged(active: Boolean, state: PillStackMorphController.MorphState) = Unit
         }
-        val controller = PillStackMorphController(noopListener, timeProviderNs = { 0L })
+        val controller = PillStackMorphController(noopListener, timeProviderNs = { 0L }).also { it.placement = V301_PLACEMENT }
         val density = 3.0f
         val pill = MorphBounds(left = 336f, top = 2068f, right = 864f, bottom = 2224f)
         val anchor = MorphBounds(left = 42f, top = 760f, right = 1158f, bottom = 1120f)
@@ -579,7 +578,7 @@ class ColorOsSpringTest {
             override fun onRequestUpdateClipping(outerRow: View) = Unit
             override fun onMorphStateChanged(active: Boolean, state: PillStackMorphController.MorphState) = Unit
         }
-        val controller = PillStackMorphController(listener, timeProviderNs = { 0L })
+        val controller = PillStackMorphController(listener, timeProviderNs = { 0L }).also { it.placement = V301_PLACEMENT }
         val pill = MorphBounds(left = 336f, top = 2068f, right = 864f, bottom = 2224f)
         val anchor = MorphBounds(left = 42f, top = 760f, right = 1158f, bottom = 1120f)
 
@@ -613,7 +612,7 @@ class ColorOsSpringTest {
             override fun onRequestUpdateClipping(outerRow: View) = Unit
             override fun onMorphStateChanged(active: Boolean, state: PillStackMorphController.MorphState) = Unit
         }
-        val controller = PillStackMorphController(noopListener, timeProviderNs = { 0L })
+        val controller = PillStackMorphController(noopListener, timeProviderNs = { 0L }).also { it.placement = V301_PLACEMENT }
         val pill = MorphBounds(left = 336f, top = 2068f, right = 864f, bottom = 2224f)
         val anchor = MorphBounds(left = 42f, top = 760f, right = 1158f, bottom = 1120f)
         val screenWidthPx = 1200
@@ -640,6 +639,7 @@ class ColorOsSpringTest {
                         anchorBounds = controller.shellTargetBounds,
                         progress = controller.morphProgress,
                         screenWidthPx = screenWidthPx,
+                        placement = V301_PLACEMENT,
                         outBounds = out
                     )
                     prevBottom = out.bottom
@@ -657,13 +657,14 @@ class ColorOsSpringTest {
                 anchorBounds = controller.shellTargetBounds,
                 progress = controller.morphProgress,
                 screenWidthPx = screenWidthPx,
+                placement = V301_PLACEMENT,
                 outBounds = out
             )
             assertTrue("collapse frame $step left/top/right/bottom finite", out.left.isFinite() && out.top.isFinite() && out.right.isFinite() && out.bottom.isFinite())
             assertTrue("collapse frame $step corner finite and >= 0", corner.isFinite() && corner >= 0f)
             assertTrue(
                 "collapse frame $step bottom=${out.bottom} exceeded MAX_PILL_SCREEN_BOTTOM",
-                out.bottom <= PillConstants.MAX_PILL_SCREEN_BOTTOM + 1e-3f
+                out.bottom <= V301_PLACEMENT.maxBottomPx + 1e-3f
             )
             if (out.top < minSeenTop) minSeenTop = out.top
             if (out.bottom > maxSeenBottom) maxSeenBottom = out.bottom
@@ -690,12 +691,13 @@ class ColorOsSpringTest {
                 anchorBounds = controller.shellTargetBounds,
                 progress = controller.morphProgress,
                 screenWidthPx = screenWidthPx,
+                placement = V301_PLACEMENT,
                 outBounds = out
             )
             assertTrue("expand frame $step finite", out.left.isFinite() && out.top.isFinite() && out.right.isFinite() && out.bottom.isFinite() && corner.isFinite())
             assertTrue(
                 "expand frame $step bottom=${out.bottom} exceeded MAX_PILL_SCREEN_BOTTOM",
-                out.bottom <= PillConstants.MAX_PILL_SCREEN_BOTTOM + 1e-3f
+                out.bottom <= V301_PLACEMENT.maxBottomPx + 1e-3f
             )
             if (!moving) break
         }
@@ -763,7 +765,7 @@ class ColorOsSpringTest {
             }
         }
 
-        val controller = PillStackMorphController(listener, timeProviderNs = { nowNs })
+        val controller = PillStackMorphController(listener, timeProviderNs = { nowNs }).also { it.placement = V301_PLACEMENT }
         controller.beginStackScrub(
             host = host,
             cards = emptyList(),
@@ -771,7 +773,6 @@ class ColorOsSpringTest {
             screenWidthPx = 1200,
             density = 3.0f,
             shrunkMinY = 749f,
-            verticalLiftPx = 0,
             nsslView = null
         )
         assertEquals(PillStackMorphController.MorphState.SCRUBBING_FROM_STACK, controller.state)

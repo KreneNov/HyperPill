@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.widget.Chronometer
 import android.widget.ImageView
 import android.widget.TextView
+import io.github.hyperpill.model.DeviceScreenMetrics
 import io.github.hyperpill.model.PillConstants
 import io.github.hyperpill.util.HyperLogger
 import java.lang.reflect.Constructor
@@ -409,6 +410,12 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
         idMediaProgressBar = res.getIdentifier("media_progress_bar", "id", PillConstants.TARGET_PACKAGE)
         resourceIdsResolved = true
     }
+
+    /** 0 when this ROM has no such dimension. */
+    fun getDimensionPixelSize(context: Context, name: String): Int = runCatching {
+        val id = context.resources.getIdentifier(name, "dimen", PillConstants.TARGET_PACKAGE)
+        if (id != 0) context.resources.getDimensionPixelSize(id) else 0
+    }.getOrDefault(0)
 
     // -------------------------------------------------------------------------
     // Section & ConstraintSet Helpers
@@ -944,7 +951,7 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
             }.getOrDefault(false)
         } ?: false
 
-    fun computeNoCardClockNotifY(interactor: Any, screenHeightFallback: Float = 2670f): Float {
+    fun computeNoCardClockNotifY(interactor: Any, screenHeightFallback: Float): Float {
         val rect = safeGet(fieldInteractorMaxEditRect, interactor) as? android.graphics.Rect
         val margin = safeGetInt(fieldInteractorClockNotifMargin, interactor, 0)
         return if (rect != null && rect.bottom > 0) {
@@ -963,7 +970,7 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
     fun computeShrunkClockMinNotifY(
         interactor: Any?,
         clockContainer: Any?,
-        screenHeightPx: Int = 2670
+        screenHeightPx: Int
     ): Float {
         if (interactor != null) {
             val repo = safeGet(fieldInteractorRepository, interactor)
@@ -992,7 +999,8 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
                 return bottom
             }
         }
-        return PillConstants.SHRUNK_CLOCK_MIN_NOTIF_Y_DEFAULT * (screenHeightPx.coerceAtLeast(1) / 2670f)
+        return PillConstants.SHRUNK_CLOCK_MIN_NOTIF_Y_DEFAULT * 
+            (screenHeightPx.coerceAtLeast(1) / DeviceScreenMetrics.XIAOMI_14.screenHeightPx.toFloat())
     }
 
     fun getInteractorRawNotifY(interactor: Any): Float =

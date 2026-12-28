@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import de.robv.android.xposed.XSharedPreferences
+import io.github.hyperpill.model.PillPlacementMode
 import io.github.hyperpill.util.HyperLogger
 
 /**
@@ -20,6 +21,7 @@ object HyperPillPrefs {
     const val KEY_PILL_HEIGHT_DP = "pill_height_dp"
     const val KEY_PILL_MAX_WIDTH_DP = "pill_max_width_dp"
     const val KEY_VERTICAL_LIFT_PX = "vertical_lift_px"
+    const val KEY_PLACEMENT_MODE = "placement_mode"
     const val KEY_LIQUID_GLASS_ENABLED = "liquid_glass_enabled"
     const val KEY_EDGE_SHEEN_ENABLED = "edge_sheen_enabled"
     const val KEY_AMBIENT_TINT_ENABLED = "ambient_tint_enabled"
@@ -71,6 +73,7 @@ object HyperPillPrefs {
             pillHeightDp = prefs.getInt(KEY_PILL_HEIGHT_DP, d.pillHeightDp),
             pillMaxWidthDp = prefs.getInt(KEY_PILL_MAX_WIDTH_DP, d.pillMaxWidthDp),
             verticalLiftPx = prefs.getInt(KEY_VERTICAL_LIFT_PX, d.verticalLiftPx),
+            placementMode = PillPlacementMode.fromPref(prefs.getString(KEY_PLACEMENT_MODE, null)),
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, d.liquidGlassEnabled),
             edgeSheenEnabled = prefs.getBoolean(KEY_EDGE_SHEEN_ENABLED, d.edgeSheenEnabled),
             ambientTintEnabled = prefs.getBoolean(KEY_AMBIENT_TINT_ENABLED, d.ambientTintEnabled),
@@ -97,6 +100,7 @@ object HyperPillPrefs {
             .putInt(KEY_PILL_HEIGHT_DP, safe.pillHeightDp)
             .putInt(KEY_PILL_MAX_WIDTH_DP, safe.pillMaxWidthDp)
             .putInt(KEY_VERTICAL_LIFT_PX, safe.verticalLiftPx)
+            .putString(KEY_PLACEMENT_MODE, safe.placementMode.prefValue)
             .putBoolean(KEY_LIQUID_GLASS_ENABLED, safe.liquidGlassEnabled)
             .putBoolean(KEY_EDGE_SHEEN_ENABLED, safe.edgeSheenEnabled)
             .putBoolean(KEY_AMBIENT_TINT_ENABLED, safe.ambientTintEnabled)
@@ -117,6 +121,7 @@ object HyperPillPrefs {
         intent.putExtra(KEY_PILL_HEIGHT_DP, safe.pillHeightDp)
         intent.putExtra(KEY_PILL_MAX_WIDTH_DP, safe.pillMaxWidthDp)
         intent.putExtra(KEY_VERTICAL_LIFT_PX, safe.verticalLiftPx)
+        intent.putExtra(KEY_PLACEMENT_MODE, safe.placementMode.prefValue)
         intent.putExtra(KEY_LIQUID_GLASS_ENABLED, safe.liquidGlassEnabled)
         intent.putExtra(KEY_EDGE_SHEEN_ENABLED, safe.edgeSheenEnabled)
         intent.putExtra(KEY_AMBIENT_TINT_ENABLED, safe.ambientTintEnabled)
@@ -142,6 +147,7 @@ object HyperPillPrefs {
             pillHeightDp = intent.getIntExtra(KEY_PILL_HEIGHT_DP, d.pillHeightDp),
             pillMaxWidthDp = intent.getIntExtra(KEY_PILL_MAX_WIDTH_DP, d.pillMaxWidthDp),
             verticalLiftPx = intent.getIntExtra(KEY_VERTICAL_LIFT_PX, d.verticalLiftPx),
+            placementMode = PillPlacementMode.fromPref(intent.getStringExtra(KEY_PLACEMENT_MODE)),
             liquidGlassEnabled = intent.getBooleanExtra(KEY_LIQUID_GLASS_ENABLED, d.liquidGlassEnabled),
             edgeSheenEnabled = intent.getBooleanExtra(KEY_EDGE_SHEEN_ENABLED, d.edgeSheenEnabled),
             ambientTintEnabled = intent.getBooleanExtra(KEY_AMBIENT_TINT_ENABLED, d.ambientTintEnabled),

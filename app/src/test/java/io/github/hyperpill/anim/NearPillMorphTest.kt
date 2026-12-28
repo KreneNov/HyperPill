@@ -3,7 +3,8 @@ package io.github.hyperpill.anim
 import android.view.View
 import android.view.ViewGroup
 import io.github.hyperpill.anim.PillStackMorphController.MorphState
-import io.github.hyperpill.model.PillConstants
+import io.github.hyperpill.model.PillPlacementMode
+import io.github.hyperpill.model.PillPlacementResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,10 +45,12 @@ class NearPillMorphTest : MorphShellHost, PillStackMorphController.Listener {
     }
 
     private var now = 1_000_000_000L
-    private val controller = PillStackMorphController(this) { now }
+    private val controller = PillStackMorphController(this) { now }.also { it.placement = V301_PLACEMENT }
     private var pending: Runnable? = null
     private var shellOffsetY = 0f
     private var shellAlpha = 0f
+    private var shellWidth = 0f
+    private var shellHeight = 0f
     private var onFrame: () -> Unit = {}
     override val capsuleHeightPx = 156
     override val targetMorphPillWidthPx = 528
@@ -60,6 +63,8 @@ class NearPillMorphTest : MorphShellHost, PillStackMorphController.Listener {
     ) {
         shellOffsetY = offsetY
         this.shellAlpha = shellAlpha
+        shellWidth = widthPx
+        shellHeight = heightPx
     }
     override fun clearMorphVisualState(settledVisible: Boolean) = Unit
     override fun onCommitCollapseBackend() = Unit
@@ -88,14 +93,14 @@ class NearPillMorphTest : MorphShellHost, PillStackMorphController.Listener {
     }
 
     private fun collapse(stack: Stack) {
-        controller.beginStackScrub(this, inputs(stack.rows), 0f, 1200, 3f, 749f, 0, stack)
+        controller.beginStackScrub(this, inputs(stack.rows), 0f, 1200, 3f, 749f, stack)
         controller.commitCollapseToPill(0f)
         run()
         assertEquals(MorphState.IDLE_PILL, controller.state)
     }
 
     private fun expand(stack: Stack) {
-        controller.startExpandFromPill(this, inputs(stack.rows), 0f, 1200, 3f, 749f, 0, 0f, stack)
+        controller.startExpandFromPill(this, inputs(stack.rows), 0f, 1200, 3f, 749f, 0f, stack)
         run()
         assertEquals(MorphState.IDLE_STACK, controller.state)
     }
@@ -192,7 +197,7 @@ class NearPillMorphTest : MorphShellHost, PillStackMorphController.Listener {
     @Test fun farStackKeepsItsAnchorAndTravel() {
         val row = Row(ty = 800f, h = 420)
         val stack = Stack(listOf(row))
-        controller.beginStackScrub(this, inputs(stack.rows), 0f, 1200, 3f, 749f, 0, stack)
+        controller.beginStackScrub(this, inputs(stack.rows), 0f, 1200, 3f, 749f, stack)
         assertEquals(800f, controller.anchorBounds.top, 0f)
         controller.onStackScrubMove(277f)
         repeat(60) { pending?.let { pending = null; now += 8_333_333L; it.run() } }
@@ -201,10 +206,70 @@ class NearPillMorphTest : MorphShellHost, PillStackMorphController.Listener {
         assertTrue(abs(row.scaleX - PillStackMorphController.computeCardMorphScaleX(p)) < 0.005f)
     }
 
+    /** The pill under a high ultrasonic sensor: neither the cards nor the shell may cross the ring. */
+    private fun assertRingStaysClear(rows: List<Row>, stack: Stack, step: String) {
+        val fod = checkNotNull(ULTRASONIC.fodRect)
+        val centerY = controller.pillBounds.centerY + shellOffsetY
+        val top = centerY - shellHeight / 2f
+        if (shellAlpha > 0f) {
+            assertTrue("$step: shell top $top is over the ring", top >= fod.bottom)
+            assertTrue("$step: shell bottom", centerY + shellHeight / 2f <= controller.placement.maxBottomPx + 0.5f)
+            assertTrue("$step: shell $shellWidth px wide reaches the shortcuts",
+                shellWidth <= ULTRASONIC.screenWidthPx - 2 * 109f * 3.5f + 1f)
+        }
+        for (row in rows) {
+            val bottom = row.drawnBottom() + stack.translationY
+            assertTrue("$step: card bottom $bottom alpha=${row.alpha}", row.alpha == 0f || bottom <= fod.top - 27f)
+        }
+    }
+
+    private fun placeBelowTheRing() {
+        controller.placement = PillPlacementResolver.resolve(ULTRASONIC, capsuleHeightPx, 532, 0f)
+        assertEquals(PillPlacementMode.BELOW_FOD, controller.placement.resolvedMode)
+    }
+
+    @Test fun pillBelowTheRing_scrubCommitAndExpandNeverCrossIt() {
+        placeBelowTheRing()
+        for (expanding in listOf(false, true)) {
+            val rows = listOf(Row(900f, 420), Row(1400f, 420), Row(2050f, 240))
+            val stack = Stack(rows)
+            onFrame = { assertRingStaysClear(rows, stack, "expanding=$expanding") }
+            if (expanding) {
+                controller.startExpandFromPill(this, inputs(rows), 0f, 1440, 3.5f, 875f, 0f, stack)
+                run()
+                assertEquals(MorphState.IDLE_STACK, controller.state)
+            } else {
+                controller.beginStackScrub(this, inputs(rows), 0f, 1440, 3.5f, 875f, stack)
+                for (dy in 0..1000 step 25) {
+                    controller.onStackScrubMove(dy.toFloat())
+                    pending?.let { pending = null; now += 8_333_333L; it.run() }
+                    assertRingStaysClear(rows, stack, "scrub $dy")
+                }
+                controller.commitCollapseToPill(6000f)
+                run()
+                assertEquals(MorphState.IDLE_PILL, controller.state)
+            }
+            for (row in rows) assertEquals(1f, row.scaleX, 0f)
+        }
+    }
+
+    @Test fun pillBelowTheRing_pullUpStopsUnderTheRing() {
+        placeBelowTheRing()
+        for (dy in 0..3000 step 60) {
+            controller.onPillPullUpMove(this, -dy.toFloat(), 1440, 3.5f, 875f)
+            pending?.let { pending = null; now += 8_333_333L; it.run() }
+            assertRingStaysClear(emptyList(), Stack(emptyList()), "pull $dy")
+        }
+        controller.cancelPillPullUpBackToRest(0f)
+        run()
+        assertEquals(MorphState.IDLE_PILL, controller.state)
+        assertEquals(controller.placement.targetBottomPx, controller.pillBounds.bottom, 0f)
+    }
+
     private companion object {
         const val CARD_WIDTH = 1116
-        const val PILL_BOTTOM = PillConstants.TARGET_PILL_SCREEN_BOTTOM
-        const val PILL_CENTER = PILL_BOTTOM - 78f
+        val PILL_BOTTOM = V301_PLACEMENT.targetBottomPx
+        val PILL_CENTER = PILL_BOTTOM - 78f
         const val NEAR_TOP = 2000f
     }
 }

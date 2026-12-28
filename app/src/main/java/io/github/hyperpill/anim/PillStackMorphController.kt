@@ -4,6 +4,8 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import io.github.hyperpill.model.PillConstants
+import io.github.hyperpill.model.PillPlacementResolver
+import io.github.hyperpill.model.PillPlacementResult
 import io.github.hyperpill.util.HyperLogger
 import java.lang.ref.WeakReference
 import java.util.Collections
@@ -200,7 +202,9 @@ class PillStackMorphController(
     private var activeCardCount: Int = 0
     private var nsslScreenTopPx: Float = 0f
     private var currentDensity: Float = 3.0f
-    private var currentScreenWidthPx: Int = 1200
+    private var currentScreenWidthPx: Int = PillPlacementResolver.DEFAULT.screenWidthPx
+    /** Where the pill rests on this device and what it must keep clear of. */
+    var placement: PillPlacementResult = PillPlacementResolver.DEFAULT
     private var currentShrunkMinY: Float = PillConstants.SHRUNK_CLOCK_MIN_NOTIF_Y_DEFAULT
 
     // Scrub & commit bookkeeping
@@ -425,7 +429,6 @@ class PillStackMorphController(
         screenWidthPx: Int,
         density: Float,
         shrunkMinY: Float,
-        verticalLiftPx: Int,
         nsslView: View? = null
     ) {
         hostRef = WeakReference(host)
@@ -442,7 +445,7 @@ class PillStackMorphController(
         stackOverDragRubberY = 0f
 
         captureNsslView(nsslView, catchingMidFlight)
-        computePillBounds(host, verticalLiftPx)
+        computePillBounds(host)
         replaceCardSlots(cards)
         resolveAnchorBounds(cards, expanding = false)
         adoptLiveNsslChildrenIfNeeded()
@@ -491,9 +494,7 @@ class PillStackMorphController(
         val targetCorner = lerp(pillCornerPx, anchorCornerPx, targetP)
             .coerceIn(0f, min(targetW, targetH) * 0.5f)
         val rawCenterY = lerp(pillBounds.centerY, shellTargetBounds.centerY, targetP)
-        val maxAllowedCenterY = PillConstants.MAX_PILL_SCREEN_BOTTOM - targetH * 0.5f
-        val minAllowedCenterY = targetH * 0.5f
-        val targetCenterY = rawCenterY.coerceIn(minAllowedCenterY, maxAllowedCenterY)
+        val targetCenterY = clampShellCenterY(rawCenterY, targetH)
 
         progressSpring.setTarget(targetP, ColorOsSpring.DRAG_SCRUB_FOLLOW)
         morphWidthSpring.setTarget(targetW, ColorOsSpring.DRAG_SCRUB_FOLLOW)
@@ -534,8 +535,7 @@ class PillStackMorphController(
         dyPx: Float,
         screenWidthPx: Int,
         density: Float,
-        shrunkMinY: Float,
-        verticalLiftPx: Int
+        shrunkMinY: Float
     ) {
         if (state != MorphState.SCRUBBING_FROM_PILL) {
             hostRef = WeakReference(host)
@@ -546,7 +546,7 @@ class PillStackMorphController(
             scrubStartProgress = if (catchingMidFlight) morphProgress else 0f
             collapseBackendCommitted = false
             useCollapseCurves = false
-            computePillBounds(host, verticalLiftPx)
+            computePillBounds(host)
             if (!catchingMidFlight) {
                 morphProgress = 0f
                 progressSpring.snapTo(0f)
@@ -588,8 +588,7 @@ class PillStackMorphController(
         val targetW = lerp(pillBounds.width, shellTargetBounds.width, preProgress)
         val targetH = lerp(pillBounds.height, shellTargetBounds.height, preProgress)
         val targetCorner = lerp(pillCornerPx, anchorCornerPx, preProgress)
-        val maxAllowedCenterY = PillConstants.MAX_PILL_SCREEN_BOTTOM - targetH * 0.5f
-        val targetCenterY = (pillBounds.centerY - liftPx).coerceIn(targetH * 0.5f, maxAllowedCenterY)
+        val targetCenterY = clampShellCenterY(pillBounds.centerY - liftPx, targetH)
 
         progressSpring.setTarget(preProgress, ColorOsSpring.DRAG_SCRUB_FOLLOW)
         morphWidthSpring.setTarget(targetW, ColorOsSpring.DRAG_SCRUB_FOLLOW)
@@ -616,7 +615,6 @@ class PillStackMorphController(
         screenWidthPx: Int,
         density: Float,
         shrunkMinY: Float,
-        verticalLiftPx: Int,
         initialVelocityY: Float,
         nsslView: View? = null
     ) {
@@ -629,7 +627,7 @@ class PillStackMorphController(
         val catchingMidFlight = isActive
         collapseBackendCommitted = false
         captureNsslView(nsslView, catchingMidFlight)
-        computePillBounds(host, verticalLiftPx)
+        computePillBounds(host)
         replaceCardSlots(cards)
         resolveAnchorBounds(cards, expanding = true)
         adoptLiveNsslChildrenIfNeeded()
@@ -866,6 +864,7 @@ class PillStackMorphController(
                 anchorBounds = shellTargetBounds,
                 progress = p,
                 screenWidthPx = currentScreenWidthPx,
+                placement = placement,
                 outBounds = capsuleBounds
             )
             host.applyCapsuleMorph(
@@ -974,7 +973,7 @@ class PillStackMorphController(
             cardCenterY = top + height * 0.5f,
             cardBottom = top + height,
             pillCenterY = pillBounds.centerY,
-            pillBottom = min(pillBounds.bottom, PillConstants.TARGET_PILL_SCREEN_BOTTOM)
+            pillBottom = min(pillBounds.bottom, placement.cardSinkLimitPx)
         )
     }
 
@@ -1042,7 +1041,12 @@ class PillStackMorphController(
         }
     }
 
-    private fun computePillBounds(host: MorphShellHost, verticalLiftPx: Int) {
+    private fun clampShellCenterY(centerY: Float, height: Float): Float {
+        val lowest = placement.maxBottomPx - height * 0.5f
+        return centerY.coerceIn(min(placement.shellMinTopPx + height * 0.5f, lowest), lowest)
+    }
+
+    private fun computePillBounds(host: MorphShellHost) {
         if (host.readRestingPillScreenBounds(pillBounds) &&
             pillBounds.width > 1f &&
             pillBounds.height > 1f
@@ -1052,22 +1056,25 @@ class PillStackMorphController(
         }
         val pillW = host.targetMorphPillWidthPx.toFloat().coerceAtLeast(1f)
         val pillH = host.capsuleHeightPx.toFloat().coerceAtLeast(1f)
-        val bottom = (PillConstants.TARGET_PILL_SCREEN_BOTTOM - verticalLiftPx)
-            .coerceAtMost(PillConstants.MAX_PILL_SCREEN_BOTTOM)
+        val bottom = placement.targetBottomPx
         val left = (currentScreenWidthPx - pillW) * 0.5f
         pillBounds.set(left, bottom - pillH, left + pillW, bottom)
         pillCornerPx = pillH * 0.5f
     }
 
     private fun updateShellTargetBounds() {
-        val targetW = anchorBounds.width.coerceAtLeast(1f)
-        val targetH = anchorBounds.height.coerceIn(1f, PillConstants.MAX_PILL_SCREEN_BOTTOM)
-        val maxAllowedBottom = PillConstants.MAX_PILL_SCREEN_BOTTOM
+        // Under the sensor the shell grows in place between the ring and the shortcuts; only the
+        // cards move on the other side.
+        val targetW = min(anchorBounds.width, maxShellWidth(placement, Float.MAX_VALUE, pillBounds.width))
+            .coerceAtLeast(1f)
+        val maxAllowedBottom = placement.maxBottomPx
+        val minAllowedTop = placement.shellMinTopPx
+        val targetH = anchorBounds.height.coerceIn(1f, maxAllowedBottom - minAllowedTop)
         // Keep the live blur within the same vertical travel budget as the first row.
         val sink = computeCardMorphSinkY(0, 0f, currentDensity)
         val nearestCenter = max(anchorBounds.centerY, pillBounds.centerY - sink)
         val targetTop = (min(nearestCenter, pillBounds.centerY) - targetH * 0.5f)
-            .coerceAtMost(maxAllowedBottom - targetH).coerceAtLeast(0f)
+            .coerceAtMost(maxAllowedBottom - targetH).coerceAtLeast(minAllowedTop)
         val cx = anchorBounds.centerX
         shellTargetBounds.set(
             cx - targetW * 0.5f,
@@ -1406,7 +1413,7 @@ class PillStackMorphController(
 
         /**
          * Computes the live capsule rect in screen coordinates with strict
-         * bottom safety (`bottom <= PillConstants.MAX_PILL_SCREEN_BOTTOM`), returning the
+         * bottom safety (`bottom <= placement.maxBottomPx`) and clear of a sensor above it, returning the
          * clamped corner radius. Zero heap allocations.
          */
         fun computeCapsuleRect(
@@ -1418,14 +1425,20 @@ class PillStackMorphController(
             anchorBounds: MorphBounds,
             progress: Float,
             screenWidthPx: Int,
+            placement: PillPlacementResult,
             outBounds: MorphBounds
         ): Float {
-            val maxW = max(screenWidthPx.toFloat(), max(pillBounds.width, anchorBounds.width))
-            val maxH = min(PillConstants.MAX_PILL_SCREEN_BOTTOM, max(pillBounds.height, anchorBounds.height) * 1.25f)
+            val maxW = maxShellWidth(
+                placement, max(screenWidthPx.toFloat(), max(pillBounds.width, anchorBounds.width)), pillBounds.width
+            )
+            val maxH = min(
+                placement.maxBottomPx - placement.shellMinTopPx,
+                max(pillBounds.height, anchorBounds.height) * 1.25f
+            )
             val w = widthPx.coerceIn(1f, max(1f, maxW))
             val h = heightPx.coerceIn(1f, max(1f, maxH))
-            val maxCenterY = PillConstants.MAX_PILL_SCREEN_BOTTOM - h * 0.5f
-            val minCenterY = max(h * 0.5f, min(pillBounds.centerY, anchorBounds.centerY))
+            val maxCenterY = placement.maxBottomPx - h * 0.5f
+            val minCenterY = max(placement.shellMinTopPx + h * 0.5f, min(pillBounds.centerY, anchorBounds.centerY))
             val cy = if (minCenterY <= maxCenterY) {
                 centerYPx.coerceIn(minCenterY, maxCenterY)
             } else {
@@ -1440,6 +1453,10 @@ class PillStackMorphController(
             )
             return cornerPx.coerceIn(0f, min(w, h) * 0.5f)
         }
+
+        /** [usual] unless the shell is confined under the sensor, level with the shortcuts. */
+        private fun maxShellWidth(placement: PillPlacementResult, usual: Float, pillWidth: Float): Float =
+            if (placement.shellMinTopPx > 0f) max(placement.maxPillWidthPx.toFloat(), pillWidth) else usual
 
         fun computeCardMorphScaleX(p: Float, minScaleX: Float = MIN_SCALE_X): Float =
             lerp(minScaleX, 1.0f, p).coerceIn(minScaleX - (MIN_SCALE_X - MIN_CLAMPED_SCALE_X), 1.02f)

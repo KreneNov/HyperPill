@@ -2,7 +2,6 @@ package io.github.hyperpill.model
 
 import android.app.PendingIntent
 import android.graphics.Bitmap
-import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import android.view.Display
@@ -12,14 +11,6 @@ import java.lang.ref.WeakReference
 
 object PillConstants {
     const val TARGET_PACKAGE = "com.android.systemui"
-
-    // Ground truth for Xiaomi 14 (houji, 1200 x 2670)
-    val UDFPS_BOUNDS: Rect = Rect(491, 2282, 709, 2500)
-    // Minimum resting pill bottom prevents HyperOS extTranY from sliding pill behind Focus Notifications
-    const val MIN_RESTING_PILL_SCREEN_BOTTOM: Float = 2196f
-    // Target resting bottom (58px clear above UDFPS top=2282px; hard clamp <= 2230px)
-    const val TARGET_PILL_SCREEN_BOTTOM: Float = 2224f
-    const val MAX_PILL_SCREEN_BOTTOM: Float = 2230f
 
     // ONLY used for the fallback attachment inside keyguard_root_view (never inside legacy_window_root)
     const val PILL_TRANSLATION_Z: Float = 202f

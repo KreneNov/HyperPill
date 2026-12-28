@@ -2,7 +2,6 @@ package io.github.hyperpill.anim
 
 import android.view.View
 import io.github.hyperpill.anim.PillStackMorphController.MorphState
-import io.github.hyperpill.model.PillConstants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -10,7 +9,7 @@ import org.junit.Test
 
 class MorphHandoffTest : MorphShellHost, PillStackMorphController.Listener {
     private var now = 1_000_000_000L
-    private val controller = PillStackMorphController(this) { now }
+    private val controller = PillStackMorphController(this) { now }.also { it.placement = V301_PLACEMENT }
     private var pending: Runnable? = null
     private var commits = 0
     private var clears = 0
@@ -32,8 +31,8 @@ class MorphHandoffTest : MorphShellHost, PillStackMorphController.Listener {
         offsetX: Float, offsetY: Float, widthPx: Float, heightPx: Float, cornerRadiusPx: Float,
         shellAlpha: Float, contentAlpha: Float
     ) {
-        val bottom = PillConstants.TARGET_PILL_SCREEN_BOTTOM + offsetY + (heightPx - capsuleHeightPx) / 2f
-        assertTrue(bottom <= PillConstants.MAX_PILL_SCREEN_BOTTOM + 0.001f)
+        val bottom = V301_PLACEMENT.targetBottomPx + offsetY + (heightPx - capsuleHeightPx) / 2f
+        assertTrue(bottom <= V301_PLACEMENT.maxBottomPx + 0.001f)
         assertTrue(widthPx > 0f && heightPx > 0f)
         assertTrue(cornerRadiusPx in 0f..minOf(widthPx, heightPx) / 2f)
         lastAlpha = shellAlpha * contentAlpha
@@ -67,7 +66,7 @@ class MorphHandoffTest : MorphShellHost, PillStackMorphController.Listener {
     }
 
     @Test fun collapseHasLiveContentAndCommitsExactlyOnce() {
-        controller.beginStackScrub(this, emptyList(), 749f, 1200, 3f, 749f, 0)
+        controller.beginStackScrub(this, emptyList(), 749f, 1200, 3f, 749f)
         controller.commitCollapseToPill(0f)
         finish()
         assertEquals(1, commits)
@@ -76,7 +75,7 @@ class MorphHandoffTest : MorphShellHost, PillStackMorphController.Listener {
     }
 
     @Test fun interruptedCollapseReusesSpringsWithoutCommittingNumber() {
-        controller.beginStackScrub(this, emptyList(), 749f, 1200, 3f, 749f, 0)
+        controller.beginStackScrub(this, emptyList(), 749f, 1200, 3f, 749f)
         controller.commitCollapseToPill(0f)
         repeat(9) { frame() }
         val before = controller.progressSpring.value
@@ -98,7 +97,7 @@ class MorphHandoffTest : MorphShellHost, PillStackMorphController.Listener {
     }
 
     @Test fun catchingAnExpansionKeepsVelocityAndRestoresFullContentAtHandoff() {
-        controller.startExpandFromPill(this, emptyList(), 749f, 1200, 3f, 749f, 0, 0f)
+        controller.startExpandFromPill(this, emptyList(), 749f, 1200, 3f, 749f, 0f)
         repeat(9) { frame() }
         val before = controller.currentProgress
         val speed = controller.progressSpring.velocity
@@ -115,7 +114,7 @@ class MorphHandoffTest : MorphShellHost, PillStackMorphController.Listener {
     }
 
     @Test fun cancelPullUpDoesNotEnterNumberTwice() {
-        controller.onPillPullUpMove(this, -100f, 1200, 3f, 749f, 0)
+        controller.onPillPullUpMove(this, -100f, 1200, 3f, 749f)
         repeat(8) { frame() }
         controller.cancelPillPullUpBackToRest(0f)
         finish()

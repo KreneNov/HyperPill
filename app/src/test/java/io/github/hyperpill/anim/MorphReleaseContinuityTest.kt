@@ -13,7 +13,7 @@ import kotlin.math.abs
  */
 class MorphReleaseContinuityTest : MorphShellHost, PillStackMorphController.Listener {
     private var now = 1_000_000_000L
-    private val controller = PillStackMorphController(this) { now }
+    private val controller = PillStackMorphController(this) { now }.also { it.placement = V301_PLACEMENT }
     private var pending: Runnable? = null
     private var offsetY = 0f
     private var width = 0f
@@ -53,7 +53,7 @@ class MorphReleaseContinuityTest : MorphShellHost, PillStackMorphController.List
     }
 
     private fun pull(dy: Float) {
-        controller.onPillPullUpMove(this, dy, 1200, 3f, 749f, 0)
+        controller.onPillPullUpMove(this, dy, 1200, 3f, 749f)
         repeat(40) { if (pending != null) frame() }
     }
 
@@ -86,12 +86,12 @@ class MorphReleaseContinuityTest : MorphShellHost, PillStackMorphController.List
     @Test fun committingAPullUpExpandsFromTheHeldPosition() {
         pull(-150f)
         assertContinuous("expand") {
-            controller.startExpandFromPill(this, emptyList(), 749f, 1200, 3f, 749f, 0, 0f)
+            controller.startExpandFromPill(this, emptyList(), 749f, 1200, 3f, 749f, 0f)
         }
     }
 
     @Test fun releasingAStackScrubNearThePillStartsFromTheHeldPosition() {
-        controller.beginStackScrub(this, emptyList(), 1760f, 1200, 3f, 749f, 0)
+        controller.beginStackScrub(this, emptyList(), 1760f, 1200, 3f, 749f)
         var dy = 0f
         while (controller.currentProgress > 0.08f && dy < 2000f) {
             dy += 10f
@@ -109,11 +109,11 @@ class MorphReleaseContinuityTest : MorphShellHost, PillStackMorphController.List
         val before = offsetY
         frame()
         assertTrue("p=${controller.currentProgress}", controller.currentProgress > 0f && controller.isActive)
-        assertContinuous("grab", abs(offsetY - before)) { controller.onPillPullUpMove(this, -1f, 1200, 3f, 749f, 0) }
+        assertContinuous("grab", abs(offsetY - before)) { controller.onPillPullUpMove(this, -1f, 1200, 3f, 749f) }
     }
 
     @Test fun grabbingAnExpansionThatJustStartedKeepsItWhereItIs() {
-        controller.startExpandFromPill(this, emptyList(), 1760f, 1200, 3f, 749f, 0, 0f)
+        controller.startExpandFromPill(this, emptyList(), 1760f, 1200, 3f, 749f, 0f)
         var before = offsetY
         while (controller.currentProgress < 0.04f) {
             before = offsetY

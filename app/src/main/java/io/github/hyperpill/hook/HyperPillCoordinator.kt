@@ -20,6 +20,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.DisplayMetrics
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
@@ -27,6 +28,7 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.AbsSeekBar
 import android.widget.FrameLayout
 import androidx.dynamicanimation.animation.DynamicAnimation
@@ -44,8 +46,11 @@ import io.github.hyperpill.config.HyperPillXposedPrefs
 import io.github.hyperpill.focus.AppNotificationExtractor
 import io.github.hyperpill.focus.FocusNotificationExtractor
 import io.github.hyperpill.media.MediaSessionTracker
+import io.github.hyperpill.model.DeviceScreenMetrics
 import io.github.hyperpill.model.PillCard
 import io.github.hyperpill.model.PillConstants
+import io.github.hyperpill.model.PillPlacementResolver
+import io.github.hyperpill.model.PillPlacementResult
 import io.github.hyperpill.model.PillRuntimeState
 import io.github.hyperpill.ui.AccentColorExtractor
 import io.github.hyperpill.ui.HyperPillView
@@ -58,7 +63,7 @@ import java.util.WeakHashMap
 import kotlin.math.abs
 
 /**
- * Coordinates event-driven HyperOS SystemUI hooks (v3.0.1).
+ * Coordinates event-driven HyperOS SystemUI hooks (v3.1.0).
  *
  * Key invariants enforced:
  * 1. Zero hot-path hooks (ViewState.applyToView completely removed) and zero reflection /
@@ -69,13 +74,15 @@ import kotlin.math.abs
  * 5. Unified lockscreen card suppression (mi_media_controls + Focus rows) kept hidden behind CC.
  * 6. Attach HyperPillView in legacy_window_root strictly BEFORE control_center_container with
  *    elevation = 0f and translationZ <= control_center_container.translationZ.
- * 7. Hard-clamp capsule bottom <= 2230px (never encroaching Xiaomi 14 UDFPS Rect(491,2282,709,2500)).
+ * 7. PillPlacementResolver decides where the capsule rests on this device; it is hard-clamped away
+ *    from the fingerprint sensor (FodSensorLocator) and from the bottom shortcuts.
  * 8. Any core hook failure immediately disables replacement and restores all native views.
  */
 class HyperPillCoordinator(private val classLoader: ClassLoader) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val refl = SystemUiReflectionCache(classLoader)
+    private val fodLocator = FodSensorLocator(classLoader)
     private val focusExtractor = FocusNotificationExtractor(refl)
     private val appNotifExtractor = AppNotificationExtractor(refl)
     private val state = PillRuntimeState()
@@ -436,10 +443,15 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
 
     private var lastRenderInputs: LastRenderInputs? = null
     private var clampLayoutDirty = true
-    private var lastClampExtTranY = Float.NaN
     private var lastClampDragTranY = Float.NaN
     private var lastClampGestureDragY = Float.NaN
-    private var lastClampLiftPx = -1
+    private var screenMetrics: DeviceScreenMetrics? = null
+    private var metricsWidthPixels = 0
+    private var metricsHeightPixels = 0
+    private var placement: PillPlacementResult = PillPlacementResolver.DEFAULT
+    private val displayConfigurationRunnable = Runnable {
+        HyperLogger.safeRun("displayConfigurationChanged") { handleDisplayConfigurationChanged() }
+    }
 
     // Diagnostic transition trackers (log only when state flips)
     private var lastLoggedShouldShow: Boolean? = null
@@ -727,6 +739,12 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             syncPositionAndClamp()
         }
 
+        override fun onDisplayConfigurationChanged() {
+            // Posted: this arrives while the parent iterates over its children.
+            mainHandler.removeCallbacks(displayConfigurationRunnable)
+            mainHandler.post(displayConfigurationRunnable)
+        }
+
         override fun computeFastLiveAlpha(): Float {
             // Zero reflection, zero view traversal, zero getLocationOnScreen()
             val numView = numStateViewRef?.get()
@@ -800,7 +818,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         installFocusNotificationHooks()
         installOptionalMediaControlPanelHooks()
 
-        HyperLogger.i("All HyperPill v3.0.1 event-driven hooks installed successfully")
+        HyperLogger.i("All HyperPill v3.1.0 event-driven hooks installed successfully")
     }
 
     private fun ensureConfigReceiverRegistered(context: Context) {
@@ -845,10 +863,12 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         state.clockDepthAlphaPercent = safe.clockDepthAlphaPercent
         state.alwaysCollapseOnLock = safe.alwaysCollapseOnLock
 
+        (pillViewRef?.get() ?: keyguardRootRef?.get())?.let { refreshPlacement(it.context, it) }
         pillViewRef?.get()?.applyConfig(safe)
+        val spot = if (screenMetrics == null) "pending" else "${placement.resolvedMode.prefValue}@${placement.targetBottomPx}"
 
         HyperLogger.i(
-            "config applied: h=${safe.pillHeightDp} w=${safe.pillMaxWidthDp} lift=${safe.verticalLiftPx} " +
+            "config applied: h=${safe.pillHeightDp} w=${safe.pillMaxWidthDp} lift=${safe.verticalLiftPx} place=$spot " +
                 "glass=${safe.liquidGlassEnabled} sheen=${safe.edgeSheenEnabled} eq=${safe.miniEqualizerEnabled} " +
                 "tint=${safe.ambientTintEnabled}/${safe.ambientTintStrengthPercent} " +
                 "blur=${safe.backgroundBlurRadiusPx} depth=${safe.clockDepthAlphaPercent} " +
@@ -2241,17 +2261,14 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     }
 
     private fun computeStretchedClockNotifY(interactor: Any): Float {
-        val noCardY = refl.computeNoCardClockNotifY(interactor)
+        val noCardY = refl.computeNoCardClockNotifY(interactor, placement.screenHeightPx.toFloat())
         val pillSafeY = state.lastPillScreenTop.takeIf { StackClockPosition.isPosition(it) }
-            ?: pillViewRef?.get()?.let { PillConstants.TARGET_PILL_SCREEN_BOTTOM - activeConfig.verticalLiftPx - it.capsuleHeightPx }
             ?: noCardY
-        return minOf(noCardY, pillSafeY)
+        return minOf(noCardY, pillSafeY, placement.clockLimitPx)
     }
 
     private fun resolveShrunkClockMinNotifY(interactor: Any?, clockContainer: Any?): Float {
-        val screenH = (pillViewRef?.get()?.context ?: keyguardRootRef?.get()?.context)
-            ?.resources?.displayMetrics?.heightPixels ?: 2670
-        return refl.computeShrunkClockMinNotifY(interactor, clockContainer, screenH)
+        return refl.computeShrunkClockMinNotifY(interactor, clockContainer, placement.screenHeightPx)
     }
 
     private fun computeNsslRestMaxScrollY(stackView: View, shrunkMinY: Float): Float {
@@ -2328,7 +2345,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         clockContainer: Any?,
         expectNotifications: Boolean
     ): Float {
-        val noCard = refl.computeNoCardClockNotifY(interactor)
+        val noCard = refl.computeNoCardClockNotifY(interactor, placement.screenHeightPx.toFloat())
         if (!expectNotifications) return noCard
         val measured = if (!morphController.isActive && !state.isContainerInNumberState) {
             measureFirstVisibleStackCardTopY() ?: Float.NaN
@@ -4186,8 +4203,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             dyPx = dyPx,
             screenWidthPx = pill.context.resources.displayMetrics.widthPixels,
             density = pill.context.resources.displayMetrics.density,
-            shrunkMinY = shrunkMinY,
-            verticalLiftPx = activeConfig.verticalLiftPx
+            shrunkMinY = shrunkMinY
         )
     }
 
@@ -4275,7 +4291,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                 if (!isInRestStack ||
                     (!catchingCollapseMidAir && !isReversingExpand && downOwnScrollY > maxAllowedDownScrollY) ||
                     rawY < shrunkMinY - 40f ||
-                    PillConstants.UDFPS_BOUNDS.contains(rawX.toInt(), rawY.toInt())
+                    placement.safeFodExclusionRect.contains(rawX, rawY)
                 ) {
                     isTrackingStackCollapseSwipe = false
                     stackCollapseDisqualified = true
@@ -4423,7 +4439,6 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                         screenWidthPx = stack.resources.displayMetrics.widthPixels,
                         density = density,
                         shrunkMinY = shrunkMinY,
-                        verticalLiftPx = activeConfig.verticalLiftPx,
                         nsslView = nsslView
                     )
                     morphController.onStackScrubMove(0f)
@@ -4691,6 +4706,91 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     // -------------------------------------------------------------------------
     // View Attachment, Z-order strictly BEFORE control_center_container & Clamp
     // -------------------------------------------------------------------------
+    /**
+     * Re-reads the screen and the sensor when either could have changed and moves the pill, the
+     * morph and the touch exclusion to the new spot. Cheap when nothing changed.
+     */
+    private fun refreshPlacement(context: Context, windowView: View?) {
+        val dm = context.resources.displayMetrics
+        val bottomInset = windowView?.rootWindowInsets
+            ?.getInsetsIgnoringVisibility(WindowInsets.Type.tappableElement())?.bottom ?: screenMetrics?.bottomInsetPx ?: 0
+        val known = screenMetrics
+        val screenChanged = known == null ||
+            metricsWidthPixels != dm.widthPixels || metricsHeightPixels != dm.heightPixels || known.density != dm.density
+        if (screenChanged) {
+            val (width, height) = readRealScreenSize(context)
+            screenMetrics = DeviceScreenMetrics(
+                screenWidthPx = width,
+                screenHeightPx = height,
+                density = dm.density,
+                fodRect = fodLocator.locate(context, width, height),
+                bottomInsetPx = bottomInset,
+                shortcutWidthPx = refl.getDimensionPixelSize(context, "keyguard_affordance_fixed_width"),
+                shortcutHeightPx = refl.getDimensionPixelSize(context, "keyguard_affordance_fixed_height")
+            )
+            metricsWidthPixels = dm.widthPixels
+            metricsHeightPixels = dm.heightPixels
+        } else if (known.bottomInsetPx != bottomInset) {
+            screenMetrics = known.copy(bottomInsetPx = bottomInset)
+        }
+        val metrics = screenMetrics ?: return
+        val next = PillPlacementResolver.resolve(
+            metrics = metrics,
+            pillHeightPx = HyperPillView.computeCapsuleHeightPx(activeConfig, metrics.density),
+            minPillWidthPx = HyperPillView.computeMinWidthPx(activeConfig, metrics.density),
+            userLiftPx = activeConfig.verticalLiftPx.toFloat()
+        )
+        if (next == placement) return
+        placement = next
+        morphController.placement = next
+        // The clock and the diagnostics must not keep using the old spot until the next clamp.
+        state.lastPillScreenTop = 0f
+        state.lastPillScreenBottom = 0f
+        clampLayoutDirty = true
+        HyperLogger.i("Pill placement (${next.resolvedMode.prefValue}): $next")
+        pillViewRef?.get()?.applyPlacement(next)
+    }
+
+    /** The whole panel, as MiuiGxzwUtils measures it: displayMetrics may leave out system bars. */
+    @Suppress("DEPRECATION")
+    private fun readRealScreenSize(context: Context): Pair<Int, Int> {
+        val real = DisplayMetrics()
+        runCatching {
+            context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(real)
+        }
+        val dm = context.resources.displayMetrics
+        return if (real.widthPixels > 0 && real.heightPixels > 0) {
+            real.widthPixels to real.heightPixels
+        } else {
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
+    private fun handleDisplayConfigurationChanged() {
+        val pill = pillViewRef?.get() ?: return
+        val keyguardRoot = keyguardRootRef?.get() ?: return
+        val context = pill.context
+        val densityChanged = context.resources.displayMetrics.density != pill.density
+        val before = placement
+        if (!densityChanged) refreshPlacement(context, pill)
+        if (!densityChanged && placement == before) return
+        HyperLogger.i("Display configuration changed (densityChanged=$densityChanged)")
+        if (morphController.isActive) {
+            abortMorphTransition(restoreCardTransforms = true, reason = "displayConfigurationChanged")
+        }
+        if (densityChanged) {
+            pill.cancelAnimations()
+            (pill.parent as? ViewGroup)?.removeView(pill)
+            pillViewRef = null
+            ensurePillAttached(keyguardRoot, context)
+        }
+        clampLayoutDirty = true
+        if (pillViewRef?.get()?.visibility == View.VISIBLE) syncPositionAndClamp()
+        lastRenderInputs = null
+        syncClockStretchState(SystemClock.uptimeMillis())
+        scheduleRender()
+    }
+
     private fun ensurePillAttached(keyguardRoot: ViewGroup, context: Context) {
         if (state.coreHooksFailed) return
         refl.ensureResourceIds(context)
@@ -4699,6 +4799,8 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         }
         ensureConfigReceiverRegistered(context)
         keyguardRootRef = WeakReference(keyguardRoot)
+
+        refreshPlacement(context, keyguardRoot)
 
         val windowParent = keyguardRoot.parent as? ViewGroup
         if (windowParent != null) {
@@ -4738,7 +4840,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             existing.applyConfig(activeConfig)
             existing
         } else {
-            HyperPillView(context, pillCallbacks, activeConfig)
+            HyperPillView(context, pillCallbacks, activeConfig, placement)
         }
         pillViewRef = WeakReference(pill)
         pill.clipChildren = false
@@ -4984,10 +5086,8 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             lastPowerDisplayPollAtMs = 0L
             pendingMissingNotifRescan = false
             clampLayoutDirty = true
-            lastClampExtTranY = Float.NaN
             lastClampDragTranY = Float.NaN
             lastClampGestureDragY = Float.NaN
-            lastClampLiftPx = -1
             panelControllerRef = null
             clockContainerRef = null
             clockInteractorRef = null
@@ -5028,6 +5128,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         pillViewRef?.get()?.removeCallbacks(coalescedRenderRunnable)
         mainHandler.removeCallbacks(coalescedRenderRunnable)
         mainHandler.removeCallbacks(deferredScreenTransitionScanRunnable)
+        mainHandler.removeCallbacks(displayConfigurationRunnable)
         pendingExpandFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingExpandFallbackRunnable = null
         mainHandler.removeCallbacks(morphSafetyWatchdogRunnable)
@@ -5104,74 +5205,47 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
 
     /**
      * Decoupled anchor clamping: feeds restingTranslationY + maxAllowedTranslationY ceiling
-     * into HyperPillView so GPU Spatial Morph animations are never overwritten while strictly
-     * clamping bottom <= 2236px (46px clear above Xiaomi 14 UDFPS top = 2282px).
+     * into HyperPillView so GPU Spatial Morph animations are never overwritten while the bottom
+     * strictly stays within placement.minBottomPx..maxBottomPx, clear of the fingerprint sensor.
      */
     private fun syncPositionAndClamp() {
         val pill = pillViewRef?.get() ?: return
         if (pill.visibility == View.GONE) return
-        val numView = numStateViewRef?.get()
         if (pill.capsuleHeightPx <= 0 || !pill.isAttachedToWindow) return
+        if (clampLayoutDirty) refreshPlacement(pill.context, pill)
 
-        val liftPx = activeConfig.verticalLiftPx
-        val curExtY = state.extTranY
         val curDragY = state.dragTranY
         val curGestureDragY = pill.gestureDragOffsetY
         if (!clampLayoutDirty &&
-            lastClampExtTranY == curExtY &&
             lastClampDragTranY == curDragY &&
-            lastClampGestureDragY == curGestureDragY &&
-            lastClampLiftPx == liftPx
+            lastClampGestureDragY == curGestureDragY
         ) {
             return
         }
 
         HyperLogger.safeRun("syncPositionAndClamp") {
             pill.getLocationOnScreen(pillScreenLoc)
-            val untranslatedScreenTop = pillScreenLoc[1] - pill.translationY
+            val untranslatedScreenTop = HyperPillView.layoutScreenTop(
+                pillScreenLoc[1].toFloat(), pill.translationY, pill.pivotY, pill.scaleY
+            )
             val untranslatedScreenBottom = untranslatedScreenTop + pill.capsuleHeightPx
 
-            val screenH = pill.context.resources.displayMetrics.heightPixels
-            val effectiveTargetBottom = (PillConstants.TARGET_PILL_SCREEN_BOTTOM - liftPx)
-                .coerceAtMost(PillConstants.MAX_PILL_SCREEN_BOTTOM)
-            val effectiveMinRestingBottom = (PillConstants.MIN_RESTING_PILL_SCREEN_BOTTOM - liftPx)
-                .coerceAtMost(effectiveTargetBottom)
-
-            val restingNumBottom = if (numView != null && numView.height > 0 && numView.isAttachedToWindow) {
-                numView.getLocationOnScreen(numStateScreenLoc)
-                (numStateScreenLoc[1] - numView.translationY) + numView.height + curExtY
-            } else {
-                effectiveTargetBottom + liftPx + curExtY
-            }
-
-            val liftedNumBottom = restingNumBottom - liftPx
             val isDragging = abs(curDragY) > 0.5f || abs(curGestureDragY) > 0.5f
-            val baseBottom = if (screenH in 2400..2900) {
-                effectiveTargetBottom
-            } else {
-                liftedNumBottom.coerceAtMost(PillConstants.MAX_PILL_SCREEN_BOTTOM)
-            }
-
-            val draggedBottom = baseBottom +
+            val draggedBottom = placement.targetBottomPx +
                 curDragY.coerceAtMost(0f) +
                 curGestureDragY.coerceAtMost(0f)
-
-            val clampedScreenBottom = if (screenH in 2400..2900) {
-                val minBottom = if (isDragging) 0f else effectiveMinRestingBottom
-                draggedBottom.coerceIn(minBottom, PillConstants.MAX_PILL_SCREEN_BOTTOM)
-            } else {
-                minOf(draggedBottom, PillConstants.MAX_PILL_SCREEN_BOTTOM)
-            }
+            val clampedScreenBottom = draggedBottom.coerceIn(placement.minBottomPx, placement.maxBottomPx)
 
             val targetTranslationY = clampedScreenBottom - untranslatedScreenBottom
-            val maxAllowedTranslationY = PillConstants.MAX_PILL_SCREEN_BOTTOM - untranslatedScreenBottom
-            pill.updateRestingTranslationY(targetTranslationY, maxAllowedTranslationY)
+            pill.updateRestingTranslationY(
+                restingY = targetTranslationY,
+                maxAllowedY = placement.maxBottomPx - untranslatedScreenBottom,
+                minAllowedY = placement.minBottomPx - untranslatedScreenBottom
+            )
 
             clampLayoutDirty = false
-            lastClampExtTranY = curExtY
             lastClampDragTranY = curDragY
             lastClampGestureDragY = curGestureDragY
-            lastClampLiftPx = liftPx
 
             if (state.lastPillScreenBottom <= 0f ||
                 isDragging ||
@@ -7831,7 +7905,6 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                         screenWidthPx = pill.context.resources.displayMetrics.widthPixels,
                         density = pill.context.resources.displayMetrics.density,
                         shrunkMinY = shrunkMinY,
-                        verticalLiftPx = activeConfig.verticalLiftPx,
                         initialVelocityY = initialVelocityY,
                         nsslView = nsslView
                     )

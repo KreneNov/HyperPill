@@ -224,7 +224,7 @@ class MainActivity : AppCompatActivity() {
             letterSpacing = -0.02f
         }
         val versionBadge = TextView(this).apply {
-            text = "v3.0.1"
+            text = "v3.1.0"
             setTextColor(Color.parseColor("#9AC4FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
             typeface = Typeface.create(Typeface.DEFAULT, 600, false)
@@ -448,8 +448,8 @@ class MainActivity : AppCompatActivity() {
         body.addView(createDivider())
 
         val liftRow = createSliderRow(
-            title = "Nâng lên khỏi vân tay",
-            subtitle = "Dịch viên thuốc lên trên tính từ vị trí chuẩn 2224 px",
+            title = "Nâng viên thuốc lên",
+            subtitle = "Dịch viên thuốc lên trên tính từ vị trí chuẩn của máy",
             from = HyperPillConfig.MIN_VERTICAL_LIFT_PX.toFloat(),
             to = HyperPillConfig.MAX_VERTICAL_LIFT_PX.toFloat(),
             initial = currentConfig.verticalLiftPx.toFloat(),
@@ -462,7 +462,7 @@ class MainActivity : AppCompatActivity() {
         body.addView(liftRow.container)
 
         val safeNote = TextView(this).apply {
-            text = "Vùng cảm biến vân tay UDFPS luôn được bảo vệ tự động (mép dưới ≤ 2230 px)."
+            text = "Vị trí tự động theo máy: luôn chừa vùng cảm biến vân tay và dòng báo sạc."
             setTextColor(Color.parseColor("#8FB8FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f)
             setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
@@ -703,7 +703,7 @@ class MainActivity : AppCompatActivity() {
     private fun confirmResetDefaults() {
         MaterialAlertDialogBuilder(this)
             .setTitle("Đặt lại mặc định?")
-            .setMessage("Toàn bộ kích thước, hiệu ứng Liquid Glass và thiết lập AOD sẽ trở về mặc định của bản v3.0.1.")
+            .setMessage("Toàn bộ kích thước, hiệu ứng Liquid Glass và thiết lập AOD sẽ trở về mặc định của bản v3.1.0.")
             .setNegativeButton("Hủy", null)
             .setPositiveButton("Đặt lại") { _, _ ->
                 currentConfig = HyperPillConfig.DEFAULT

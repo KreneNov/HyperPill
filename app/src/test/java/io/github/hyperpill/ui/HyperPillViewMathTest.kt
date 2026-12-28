@@ -25,6 +25,22 @@ class HyperPillViewMathTest {
         assertEquals(0f, previous, 0f)
     }
 
+    /** What View#getLocationOnScreen reports for the top left corner of a scaled, translated view. */
+    private fun locationOnScreenY(layoutTop: Float, translationY: Float, pivotY: Float, scaleY: Float) =
+        layoutTop + translationY + pivotY - pivotY * scaleY
+
+    @Test
+    fun layoutTop_isTheSameInTheMiddleOfTheAppearSquash() {
+        val layoutTop = 2490f
+        for (scaleY in listOf(0.78f, 0.91f, 1f, 1.22f)) for (translationY in listOf(-419f, -299f, 0f)) {
+            val seen = locationOnScreenY(layoutTop, translationY, pivotY = 78f, scaleY = scaleY)
+            assertEquals(
+                "scaleY=$scaleY translationY=$translationY",
+                layoutTop, HyperPillView.layoutScreenTop(seen, translationY, pivotY = 78f, scaleY = scaleY), 0.01f
+            )
+        }
+    }
+
     @Test
     fun constants_matchCarouselTuning() {
         assertEquals(4f, HyperPillView.VERTICAL_TOUCH_PAD_DP, 0f)

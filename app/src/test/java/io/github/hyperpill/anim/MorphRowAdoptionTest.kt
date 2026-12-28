@@ -23,7 +23,7 @@ class MorphRowAdoptionTest : MorphShellHost, PillStackMorphController.Listener {
     }
 
     private var now = 1_000_000_000L
-    private val controller = PillStackMorphController(this) { now }
+    private val controller = PillStackMorphController(this) { now }.also { it.placement = V301_PLACEMENT }
     private var pending: Runnable? = null
     override val capsuleHeightPx = 156
     override val targetMorphPillWidthPx = 528
@@ -51,7 +51,7 @@ class MorphRowAdoptionTest : MorphShellHost, PillStackMorphController.Listener {
 
     @Test fun aRowThatArrivesBeforeTheDragMovesFadesWithTheOthers() {
         val stack = Stack().apply { rows += Row(); rows += Row() }
-        controller.beginStackScrub(this, emptyList(), 1760f, 1200, 3f, 749f, 0, stack)
+        controller.beginStackScrub(this, emptyList(), 1760f, 1200, 3f, 749f, stack)
         scrubTo(2f)
         assertTrue("p=${controller.currentProgress}", controller.currentProgress >= 0.99f)
         val late = Row()

@@ -1,11 +1,14 @@
 package io.github.hyperpill.config
 
+import io.github.hyperpill.model.PillPlacementMode
 import kotlin.math.roundToInt
 
 data class HyperPillConfig(
     val pillHeightDp: Int = DEFAULT_PILL_HEIGHT_DP,
     val pillMaxWidthDp: Int = DEFAULT_PILL_MAX_WIDTH_DP,
     val verticalLiftPx: Int = DEFAULT_VERTICAL_LIFT_PX,
+    /** Always [PillPlacementMode.AUTO]; the key stays so that a side stored by an older build is reset. */
+    val placementMode: PillPlacementMode = PillPlacementMode.AUTO,
     val liquidGlassEnabled: Boolean = DEFAULT_LIQUID_GLASS_ENABLED,
     val edgeSheenEnabled: Boolean = DEFAULT_EDGE_SHEEN_ENABLED,
     val ambientTintEnabled: Boolean = DEFAULT_AMBIENT_TINT_ENABLED,
@@ -51,6 +54,7 @@ data class HyperPillConfig(
         pillHeightDp = pillHeightDp.coerceIn(MIN_PILL_HEIGHT_DP, MAX_PILL_HEIGHT_DP),
         pillMaxWidthDp = pillMaxWidthDp.coerceIn(MIN_PILL_MAX_WIDTH_DP, MAX_PILL_MAX_WIDTH_DP),
         verticalLiftPx = verticalLiftPx.coerceIn(MIN_VERTICAL_LIFT_PX, MAX_VERTICAL_LIFT_PX),
+        placementMode = PillPlacementMode.AUTO,
         ambientTintStrengthPercent = ambientTintStrengthPercent.coerceIn(
             MIN_AMBIENT_TINT_STRENGTH_PERCENT,
             MAX_AMBIENT_TINT_STRENGTH_PERCENT
