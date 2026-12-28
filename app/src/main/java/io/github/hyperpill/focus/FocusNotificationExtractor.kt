@@ -944,6 +944,7 @@ class FocusNotificationExtractor(
         baseElapsed: Long,
         isCountDown: Boolean
     ) {
+        if (!HyperLogger.VERBOSE_DIAGNOSTIC_LOG) return
         val prev = lastLoggedChronoByKey[key]
         if (prev == null || prev.first != source || abs(prev.second - baseElapsed) > 2000L) {
             lastLoggedChronoByKey[key] = source to baseElapsed
@@ -1633,6 +1634,7 @@ class FocusNotificationExtractor(
         source: String,
         action: FocusAction?
     ) {
+        if (!HyperLogger.VERBOSE_DIAGNOSTIC_LOG) return
         val notifActionsCount = notif.actions?.size ?: 0
         val hasFocusBundle = extras?.getBundle("miui.focus.actions") != null
         val signature = if (action != null) {

@@ -67,7 +67,7 @@ fun tryEnableMiuiBackgroundBlur(view: View, blurRadiusPx: Int): Boolean {
         modeMethod.invoke(view, 1)
         radiusMethod.invoke(view, blurRadiusPx)
         runCatching { MiuiBlurMethods.scaleMethod?.invoke(view, 0.5f) }
-        HyperLogger.i("Enabled native HyperOS background blur (radius=${blurRadiusPx}px)")
+        HyperLogger.d { "Enabled native HyperOS background blur (radius=${blurRadiusPx}px)" }
         true
     }.getOrDefault(false)
 }

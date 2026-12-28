@@ -58,7 +58,7 @@ import java.util.WeakHashMap
 import kotlin.math.abs
 
 /**
- * Coordinates event-driven HyperOS SystemUI hooks (v3.0.0-beta1).
+ * Coordinates event-driven HyperOS SystemUI hooks (v3.0.0).
  *
  * Key invariants enforced:
  * 1. Zero hot-path hooks (ViewState.applyToView completely removed) and zero reflection /
@@ -795,7 +795,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         installFocusNotificationHooks()
         installOptionalMediaControlPanelHooks()
 
-        HyperLogger.i("All HyperPill v3.0.0-beta1 event-driven hooks installed successfully")
+        HyperLogger.i("All HyperPill v3.0.0 event-driven hooks installed successfully")
     }
 
     private fun ensureConfigReceiverRegistered(context: Context) {
@@ -3052,18 +3052,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                     ) {
                         lastWakeCollapseAttemptMs = curNow
                         val res = dispatchCollapseToNumber(containerVm)
-                        if (res.triggered && !res.alreadyCollapsed && res.beforeState != res.afterState) {
-                            HyperLogger.i(
-                                "Bouncer cancel collapse ($reason, prefCol=true): before=${res.beforeState} " +
-                                    "after=${res.afterState} inNum=${res.inNum} alpha=${res.numAlpha} " +
-                                    "triggered=${res.triggered} already=${res.alreadyCollapsed}"
-                            )
-                        } else {
-                            HyperLogger.d {
-                                "Bouncer cancel collapse ($reason, prefCol=true): before=${res.beforeState} " +
-                                    "after=${res.afterState} inNum=${res.inNum} alpha=${res.numAlpha} " +
-                                    "triggered=${res.triggered} already=${res.alreadyCollapsed}"
-                            }
+                        HyperLogger.d {
+                            "Bouncer cancel collapse ($reason, prefCol=true): before=${res.beforeState} " +
+                                "after=${res.afterState} inNum=${res.inNum} alpha=${res.numAlpha} " +
+                                "triggered=${res.triggered} already=${res.alreadyCollapsed}"
                         }
                         if (res.afterState == "NUMBER") {
                             state.collapseRestoreExhausted = false
@@ -3107,10 +3099,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                     allowClickShowList = true,
                     resetOwnScrollIfNeeded = false
                 )
-                HyperLogger.i(
+                HyperLogger.d {
                     "Restored full Stack after Bouncer cancel ($reason, stackBefore=$stackBefore, " +
                         "stackAfter=${state.containerStackStateName}, numVisible=${state.isNotificationCountViewVisible}, prefCol=false)"
-                )
+                }
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -4487,10 +4479,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             }
             syncLockscreenCardsSuppression(now, forceMediaScan = state.hasActiveMedia)
             syncClockDepthState(now)
-            HyperLogger.i(
+            HyperLogger.d {
                 "Collapsed Media/Focus-only stack to Pill (hasMedia=${state.hasActiveMedia}, " +
                     "focusCount=${state.focusItems.size}, synth=${state.syntheticLowPriorityCollapseActive})"
-            )
+            }
         }
     }
 
@@ -4525,12 +4517,12 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                     mainHandler.removeCallbacks(delayedWakeCollapseCheck)
                     mainHandler.postDelayed(delayedWakeCollapseCheck, 140L)
                 }
-                HyperLogger.i(
+                HyperLogger.d {
                     "Swipe-down stack collapse (swipeDownStackCollapse, prefCol=true): " +
                         "before=${res.beforeState} after=$afterStack inNum=${res.inNum} " +
                         "alpha=${res.numAlpha} triggered=${res.triggered} already=${res.alreadyCollapsed} " +
                         "synthSwipe=${state.syntheticSwipeCollapseActive}"
-                )
+                }
             } else if (state.containerStackStateName != "NUMBER") {
                 state.syntheticSwipeCollapseActive = true
                 state.stuckExpandedSinceMs = 0L
@@ -4595,7 +4587,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             ensureMiMediaTouchHooksInstalled(headerView, getStackView())
             if (lastLoggedMediaContainerRef?.get() !== headerView) {
                 lastLoggedMediaContainerRef = WeakReference(headerView)
-                HyperLogger.i("Located native media container via hook: ${headerView.javaClass.name} (id=${headerView.id})")
+                HyperLogger.d { "Located native media container via hook: ${headerView.javaClass.name} (id=${headerView.id})" }
             }
         }
     }
@@ -4806,7 +4798,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             val lp = pill.layoutParams
             windowParent.removeView(pill)
             windowParent.addView(pill, targetIdx, lp)
-            HyperLogger.i("Reordered HyperPillView before control_center_container ($pillIdx -> $targetIdx, ccIdx=$ccIdx)")
+            HyperLogger.d { "Reordered HyperPillView before control_center_container ($pillIdx -> $targetIdx, ccIdx=$ccIdx)" }
         }
     }
 
@@ -5718,7 +5710,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             ensureMiMediaTouchHooksInstalled(found, stackView)
             if (lastLoggedMediaContainerRef?.get() !== found) {
                 lastLoggedMediaContainerRef = WeakReference(found)
-                HyperLogger.i("Located native media container: ${found.javaClass.name} (id=${found.id})")
+                HyperLogger.d { "Located native media container: ${found.javaClass.name} (id=${found.id})" }
             }
         }
         return found
@@ -6358,12 +6350,12 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                     restoredRows > 0 ||
                     hadSuppressedCards
                 if (didMeaningfulRelease) {
-                    HyperLogger.i(
+                    HyperLogger.d {
                         "Released NUMBER state ($reason): before=$beforeStack after=$afterStack " +
                             "inNum=$beforeInNum alpha=$beforeAlpha exit=$exitedNum setStack=$resetStackState " +
                             "resetScroll=$resetScroll clickList=$clickedToList restoredRows=$restoredRows " +
                             "prefCol=${state.preferredLockscreenCollapsed}"
-                    )
+                    }
                 } else {
                     HyperLogger.d {
                         "Released NUMBER state no-op ($reason): before=$beforeStack after=$afterStack " +
@@ -6599,18 +6591,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                 val res = dispatchCollapseToNumber(containerVm, reason)
                 val afterStack = res.afterState ?: state.containerStackStateName
                 state.containerStackStateName = afterStack
-                if (res.triggered && !res.alreadyCollapsed && res.beforeState != afterStack) {
-                    HyperLogger.i(
-                        "Persistent pill lock collapse ($reason, prefCol=true): before=${res.beforeState} " +
-                            "after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
-                            "triggered=${res.triggered} already=${res.alreadyCollapsed}"
-                    )
-                } else {
-                    HyperLogger.d {
-                        "Persistent pill lock collapse ($reason, prefCol=true): before=${res.beforeState} " +
-                            "after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
-                            "triggered=${res.triggered} already=${res.alreadyCollapsed}"
-                    }
+                HyperLogger.d {
+                    "Persistent pill lock collapse ($reason, prefCol=true): before=${res.beforeState} " +
+                        "after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
+                        "triggered=${res.triggered} already=${res.alreadyCollapsed}"
                 }
                 if (afterStack == "NUMBER") {
                     state.syntheticLowPriorityCollapseActive = false
@@ -7155,18 +7139,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         val res = dispatchCollapseToNumber(containerVm, reason)
         refreshContainerAndPowerState()
         val afterStack = state.containerStackStateName ?: res.afterState
-        if (res.triggered && !res.alreadyCollapsed && res.beforeState != afterStack) {
-            HyperLogger.i(
-                "Collapsed NUMBER restore ($reason, wakeAttempt=$wakeCollapseAttemptsForWake, prefCol=true): " +
-                    "before=${res.beforeState} after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
-                    "triggered=${res.triggered} already=${res.alreadyCollapsed}"
-            )
-        } else {
-            HyperLogger.d {
-                "Collapsed NUMBER restore ($reason, wakeAttempt=$wakeCollapseAttemptsForWake, prefCol=true): " +
-                    "before=${res.beforeState} after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
-                    "triggered=${res.triggered} already=${res.alreadyCollapsed}"
-            }
+        HyperLogger.d {
+            "Collapsed NUMBER restore ($reason, wakeAttempt=$wakeCollapseAttemptsForWake, prefCol=true): " +
+                "before=${res.beforeState} after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
+                "triggered=${res.triggered} already=${res.alreadyCollapsed}"
         }
         if (afterStack == "NUMBER") {
             state.collapseRestoreExhausted = false
@@ -7177,14 +7153,14 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             state.syntheticLowPriorityCollapseActive = true
             mainHandler.removeCallbacks(delayedWakeCollapseCheck)
             syncLockscreenCardsSuppression(nowMs, forceMediaScan = state.hasActiveMedia)
-            HyperLogger.i("Synthetic Pill Collapse active ($reason): alertingAppCardCount=0, stackState=$afterStack")
+            HyperLogger.d { "Synthetic Pill Collapse active ($reason): alertingAppCardCount=0, stackState=$afterStack" }
         } else if (state.syntheticSwipeCollapseActive) {
             state.stuckExpandedSinceMs = 0L
             mainHandler.removeCallbacks(delayedWakeCollapseCheck)
             syncLockscreenCardsSuppression(nowMs, forceMediaScan = state.hasActiveMedia)
-            HyperLogger.i(
+            HyperLogger.d {
                 "Synthetic Swipe Pill Collapse held ($reason): alertCards=${state.alertingAppCardCount}, stackState=$afterStack"
-            )
+            }
         } else if (state.isInFullAod && state.isContainerNumAlphaHidden) {
             mainHandler.removeCallbacks(delayedWakeCollapseCheck)
         } else if (inWakeWindow && wakeCollapseAttemptsForWake >= 3) {
@@ -7355,18 +7331,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                         val res = dispatchCollapseToNumber(containerVm, "firstCycle")
                         refreshContainerAndPowerState()
                         val afterStack = state.containerStackStateName ?: res.afterState
-                        if (res.triggered && !res.alreadyCollapsed && res.beforeState != afterStack) {
-                            HyperLogger.i(
-                                "Proactive lock collapse (firstCycle, prefCol=true): before=${res.beforeState} " +
-                                    "after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
-                                    "triggered=${res.triggered} already=${res.alreadyCollapsed}"
-                            )
-                        } else {
-                            HyperLogger.d {
-                                "Proactive lock collapse (firstCycle, prefCol=true): before=${res.beforeState} " +
-                                    "after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
-                                    "triggered=${res.triggered} already=${res.alreadyCollapsed}"
-                            }
+                        HyperLogger.d {
+                            "Proactive lock collapse (firstCycle, prefCol=true): before=${res.beforeState} " +
+                                "after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
+                                "triggered=${res.triggered} already=${res.alreadyCollapsed}"
                         }
                         if (afterStack == "NUMBER" || !state.isNotificationStackExpanded) {
                             state.stuckExpandedSinceMs = 0L
@@ -7379,7 +7347,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                             state.stuckExpandedSinceMs = 0L
                             mainHandler.removeCallbacks(delayedOrphanSafetyNetCheck)
                             syncLockscreenCardsSuppression(now, forceMediaScan = state.hasActiveMedia)
-                            HyperLogger.i("Synthetic Pill Collapse active (firstCycle): alertingAppCardCount=0, stackState=$afterStack")
+                            HyperLogger.d { "Synthetic Pill Collapse active (firstCycle): alertingAppCardCount=0, stackState=$afterStack" }
                         } else {
                             state.stuckExpandedSinceMs = now
                             mainHandler.removeCallbacks(delayedOrphanSafetyNetCheck)
@@ -7416,18 +7384,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                             val res = dispatchCollapseToNumber(containerVm, "bounceRetry")
                             refreshContainerAndPowerState()
                             val afterStack = state.containerStackStateName ?: res.afterState
-                            if (res.triggered && !res.alreadyCollapsed && res.beforeState != afterStack) {
-                                HyperLogger.i(
-                                    "Bounce re-collapse retry (NUMBER->STACK, bounceMs=$bounceElapsedMs, prefCol=true): " +
-                                        "before=${res.beforeState} after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
-                                        "triggered=${res.triggered} already=${res.alreadyCollapsed}"
-                                )
-                            } else {
-                                HyperLogger.d {
-                                    "Bounce re-collapse retry (NUMBER->STACK, bounceMs=$bounceElapsedMs, prefCol=true): " +
-                                        "before=${res.beforeState} after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
-                                        "triggered=${res.triggered} already=${res.alreadyCollapsed}"
-                                }
+                            HyperLogger.d {
+                                "Bounce re-collapse retry (NUMBER->STACK, bounceMs=$bounceElapsedMs, prefCol=true): " +
+                                    "before=${res.beforeState} after=$afterStack inNum=${res.inNum} alpha=${res.numAlpha} " +
+                                    "triggered=${res.triggered} already=${res.alreadyCollapsed}"
                             }
                             if (afterStack == "NUMBER" || !state.isNotificationStackExpanded) {
                                 state.stuckExpandedSinceMs = 0L
@@ -7531,6 +7491,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     }
 
     private fun logStateTransitionIfChanged(shouldShow: Boolean, nowMs: Long) {
+        if (!HyperLogger.VERBOSE_DIAGNOSTIC_LOG) return
         val liveAlphaVisible = state.barState != PillConstants.BAR_STATE_SHADE &&
             state.liveAlpha > PillConstants.ALPHA_VISIBLE_THRESHOLD
         val ccVisible = state.isControlCenterVisible

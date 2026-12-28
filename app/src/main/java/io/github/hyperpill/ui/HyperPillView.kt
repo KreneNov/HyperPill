@@ -791,7 +791,7 @@ class HyperPillView(
         lastAppliedMiuiBlurRadiusPx = targetRadius
         // While AOD holds the blur off, the lockscreen palette stays ready for the way back.
         isBlurEffectivelyActive = if (wantBlur) ok else blurConfigured && isBlurEffectivelyActive
-        HyperLogger.i("PillCapsuleContainer MiBlur supported=$miuiBlurSupported radius=$targetRadius applied=$ok")
+        HyperLogger.d { "PillCapsuleContainer MiBlur supported=$miuiBlurSupported radius=$targetRadius applied=$ok" }
         glassBg.setBlurEnabled(isBlurEffectivelyActive)
     }
 

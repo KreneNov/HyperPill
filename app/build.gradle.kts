@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.hyperpill"
         minSdk = 33
         targetSdk = 35
-        versionCode = 33
-        versionName = "3.0.0-beta1"
+        versionCode = 34
+        versionName = "3.0.0"
     }
 
     buildTypes {
