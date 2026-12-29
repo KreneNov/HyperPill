@@ -161,6 +161,47 @@ class ImmersiveMediaControllerTest {
         check(420f, 1400f, true, false)
     }
 
+    @Test fun playingCoverSpansTheWholeScreenAndPausedCoverShrinks() {
+        for (m in devices) {
+            val spec = layoutFor(m)
+            val cover = HeroFrame()
+            assertEquals(m.screenWidthPx.toFloat(), spec.heroArtRect.width, 0f)
+            spec.interpolateHero(cover, 1f, playScale = 1f)
+            assertEquals(0f, cover.left, 0.01f)
+            assertEquals(m.screenWidthPx.toFloat(), cover.left + cover.size, 0.01f)
+            assertEquals(1f, cover.feather, 0f)
+            spec.interpolateHero(cover, 1f, playScale = 0.86f)
+            assertEquals(0.86f * m.screenWidthPx, cover.size, 0.01f)
+            assertEquals(28f * m.density, cover.cornerRadius, 0.01f)
+        }
+    }
+
+    @Test fun nativeClockNeverTouchesTheFlyingCover() {
+        // Date line, shortest and stretched clock as HyperOS reports them on Xiaomi 14.
+        val k = devices[0].screenHeightPx / 2670f
+        val spec = layoutFor(devices[0])
+        val clock = ImmersiveClockTransform()
+        val cover = HeroFrame()
+        assertTrue(clock.fit(237f * k, 749f * k, spec.clockRegion.top, spec.clockRegion.bottom))
+        for (i in 0..100) {
+            val p = i / 100f
+            clock.update(p)
+            spec.interpolateHero(cover, p, 1f)
+            val bottom = (1700f + (749f - 1700f) * p) * k * clock.scale + clock.translationY
+            assertTrue("$bottom over ${cover.top} at $p", bottom <= cover.top + 0.5f)
+        }
+        clock.update(1f)
+        assertTrue(237f * k * clock.scale + clock.translationY >= spec.clockRegion.top - 0.5f)
+    }
+
+    @Test fun nativeClockKeepsItsSizeBehindThePlayer() {
+        // Resizing it is visible through the backdrop, which is translucent at both ends of the flight.
+        assertFalse(ImmersiveMediaController.holdsNativeClock(active = true, fallingAsleep = false, coversClock = true))
+        assertTrue(ImmersiveMediaController.holdsNativeClock(active = true, fallingAsleep = false, coversClock = false))
+        assertFalse(ImmersiveMediaController.holdsNativeClock(active = true, fallingAsleep = true, coversClock = false))
+        assertFalse(ImmersiveMediaController.holdsNativeClock(active = false, fallingAsleep = false, coversClock = false))
+    }
+
     @Test fun everyLifecycleExitStopsInFlightMotion() {
         val flags = booleanArrayOf(true, true, false, false, false, true, true)
         fun blocked() = ImmersiveMediaController.mustDismiss(

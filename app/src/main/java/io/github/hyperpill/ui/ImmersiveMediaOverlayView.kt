@@ -28,6 +28,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import io.github.hyperpill.config.HyperPillConfig
@@ -55,6 +56,8 @@ class ImmersiveMediaOverlayView(
     private val allowed: (Boolean) -> Boolean,
     /** Must hide the overlay or start its sleep exit. */
     private val onBlocked: () -> Unit,
+    /** Runs on every animation frame, before drawing, to move the native clock with the player. */
+    private val onFrame: (ImmersiveMediaController) -> Unit,
     private val onCollapsed: () -> Unit,
     private val transport: (MediaCommand, Long) -> Boolean
 ) : FrameLayout(context), Runnable {
@@ -69,6 +72,7 @@ class ImmersiveMediaOverlayView(
     private val artist = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val time = Paint(Paint.ANTI_ALIAS_FLAG).apply { fontFeatureSettings = "tnum" }
     private val location = IntArray(2)
+    private val sceneLocation = IntArray(2)
     private val glyphs = MediaGlyphs()
     private val presses = Array(3) { Spring1D(1f, ColorOsSpring.PRESS_EXIT) }
     private val thickness = Spring1D(0f, ColorOsSpring.PRESS_EXIT)
@@ -143,6 +147,8 @@ class ImmersiveMediaOverlayView(
     private var canDrag = false
     val active get() = visibility == VISIBLE
     val fallingAsleep get() = active && motion.fallingAsleep
+    /** The native clock is behind this view, which draws its own small clock instead. */
+    val coversClock get() = showClock
     private var coverAlpha = 1f
 
     // Frames may stop arriving while the panel changes power state. Never outstay the transition.
@@ -193,13 +199,15 @@ class ImmersiveMediaOverlayView(
 
     private inner class ImmersiveBackdropCanvasView(context: Context) : View(context) {
         override fun onDraw(canvas: Canvas) {
-            if (hero.size <= 0f || motion.flight <= 0f) return
+            // Under the native clock this view is outside dispatchDraw() below and its own check.
+            if (!active || hero.size <= 0f || motion.flight <= 0f || !allowed(fallingAsleep)) return
             val save = canvas.save()
-            canvas.translate(-location[0].toFloat(), -location[1].toFloat())
+            getLocationOnScreen(sceneLocation)
+            canvas.translate(-sceneLocation[0].toFloat(), -sceneLocation[1].toFloat())
             val pull = motion.pullFraction
             val screen = spec.backdropRect
             if (pull > 0f) {
-                val scale = 1f - 0.14f * pull
+                val scale = motion.pullScale
                 canvas.scale(scale, scale, screen.cx, spec.safeBottom)
                 clipRound(canvas, screen.width, screen.height, 64f * spec.density * pull)
             }
@@ -255,7 +263,7 @@ class ImmersiveMediaOverlayView(
         // This leaf has no children or layout requests. Its actual native outline changes
         // with the shell, without remeasuring the SystemUI root or scaling the blur radius.
         fun place() {
-            val scale = 1f - 0.14f * motion.pullFraction
+            val scale = motion.pullScale
             val cx = spec.backdropRect.cx
             val bottom = spec.safeBottom
             val x = cx + (card.left - cx) * scale - location[0]
@@ -308,9 +316,10 @@ class ImmersiveMediaOverlayView(
 
     fun show(
         host: HyperPillView, layout: ImmersiveLayoutSpec, media: ImmersiveTrack,
-        useFallbackClock: Boolean, shortcutView: View?, shortcutNode: RenderNode?
+        useFallbackClock: Boolean, shortcutView: View?, shortcutNode: RenderNode?, nativeClock: View? = null
     ) {
         if (active) return
+        placeScene(nativeClock)
         pill = host
         spec = layout
         motion = ImmersiveMediaController(layout.density)
@@ -349,9 +358,28 @@ class ImmersiveMediaOverlayView(
         shortcuts = shortcutNode
         (shortcutView?.parent as? View)?.getLocationOnScreen(shortcutOrigin)
         visibility = VISIBLE
+        sceneView.visibility = VISIBLE
         minute.run()
         lastFrame = System.nanoTime()
         bind(media)
+    }
+
+    /**
+     * Only the backdrop and the cover go under the native clock. Touch, the glass card and the docking
+     * cover stay in this view, above the pill. The scene stays attached there while hidden, so that
+     * closing never costs a layout pass.
+     */
+    private fun placeScene(clock: View?) {
+        val host = clock?.parent as? ViewGroup ?: this
+        fun target() = if (clock == null) 0 else host.indexOfChild(clock)
+        if (sceneView.parent === host && (clock == null || host.indexOfChild(sceneView) == target() - 1)) return
+        (sceneView.parent as? ViewGroup)?.removeView(sceneView)
+        host.addView(sceneView, target(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    /** Takes back the view that [placeScene] put into the keyguard. */
+    fun detachScene() {
+        if (sceneView.parent !== this) (sceneView.parent as? ViewGroup)?.removeView(sceneView)
     }
 
     fun bind(media: ImmersiveTrack) {
@@ -490,6 +518,7 @@ class ImmersiveMediaOverlayView(
         thickness.snapTo(0f)
         for (press in presses) press.snapTo(1f)
         visibility = GONE
+        sceneView.visibility = INVISIBLE
         backdrop.stop()
         pill?.setImmersiveHandoff(false, 0f)
         pill = null
@@ -518,7 +547,7 @@ class ImmersiveMediaOverlayView(
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         getLocationOnScreen(location)
-        sceneView.layout(0, 0, right - left, bottom - top)
+        if (sceneView.parent === this) sceneView.layout(0, 0, right - left, bottom - top)
         dockingCoverView.layout(0, 0, right - left, bottom - top)
         if (active && hero.size > 0f) controlsView.place()
     }
@@ -555,6 +584,7 @@ class ImmersiveMediaOverlayView(
             return
         }
         val p = motion.flight
+        onFrame(motion)
         if (p > 0f) backdrop.advance(dt, media.snapshot.isPlaying && !fallingAsleep)
         pill?.setImmersiveHandoff(true, p)
         if (fallingAsleep) {

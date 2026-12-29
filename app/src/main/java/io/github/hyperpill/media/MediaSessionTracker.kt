@@ -233,10 +233,8 @@ class MediaSessionTracker(
     private fun updateControllers(controllers: List<MediaController>) {
         val incomingTokens = LinkedHashSet<MediaSession.Token>()
         activeSessions = controllers
-        // Once the manager knows this token, its removal must win over a stale header.
-        if (headerController != null && controllers.any { it.sessionToken == headerController?.sessionToken }) {
-            headerController = null
-        }
+        // A paused player may leave the active list while HyperOS keeps its card. Only HyperOS
+        // clearing the card, or the end of the session, drops the header controller.
         val candidates = headerController?.let { controllers + it } ?: controllers
         for (controller in candidates) {
             val token = controller.sessionToken ?: continue
@@ -355,36 +353,33 @@ class MediaSessionTracker(
     }
 
     private fun selectBestController(): MediaController? {
-        var pausedCandidate: MediaController? = null
-        var pausedScore = -1
-
-        for (entry in trackedControllers.values) {
-            val controller = entry.controller
-            when (entry.playback?.state) {
-                PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING -> return controller
-                PlaybackState.STATE_PAUSED -> {
-                    val hasTitle = runCatching {
-                        val md = entry.metadata
-                        !md?.getText(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank() ||
-                            !md?.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE).isNullOrBlank()
-                    }.getOrDefault(false)
-                    val score = if (hasTitle) 2 else 1
-                    val isPreviouslySelected = controller.sessionToken == selectedToken
-                    val effectiveScore = score + if (isPreviouslySelected) 1 else 0
-                    if (effectiveScore > pausedScore) {
-                        pausedScore = effectiveScore
-                        pausedCandidate = controller
-                    }
-                }
+        var best: MediaController? = null
+        var bestScore = 0
+        val nativeToken = headerController?.sessionToken
+        for ((token, entry) in trackedControllers) {
+            val hasTitle = runCatching {
+                val md = entry.metadata
+                !md?.getText(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank() ||
+                    !md?.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE).isNullOrBlank()
+            }.getOrDefault(false)
+            val score = MediaSessionChoice.score(
+                entry.playback?.state, hasTitle, wasSelected = token == selectedToken, hasNativeCard = token == nativeToken
+            )
+            if (score > bestScore) {
+                bestScore = score
+                best = entry.controller
             }
         }
-        return pausedCandidate
+        return best
     }
+
+    private fun readArtwork(metadata: MediaMetadata, key: String): Bitmap? =
+        metadata.getBitmap(key)?.takeUnless { it.isRecycled }?.let(ArtworkLetterbox::trim)
 
     private fun albumCover(metadata: MediaMetadata?): Bitmap? {
         metadata ?: return null
-        val album = metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)?.takeUnless { it.isRecycled }
-        val art = metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)?.takeUnless { it.isRecycled }
+        val album = readArtwork(metadata, MediaMetadata.METADATA_KEY_ALBUM_ART)
+        val art = readArtwork(metadata, MediaMetadata.METADATA_KEY_ART)
         if (album == null) return art
         if (art == null) return album
         return if (minOf(album.width, album.height) >= minOf(art.width, art.height)) album else art
@@ -392,7 +387,7 @@ class MediaSessionTracker(
 
     // The compact pill still accepts display and package icons.
     private fun extractArtwork(metadata: MediaMetadata?, packageName: String, album: Bitmap?): Bitmap? {
-        val displayIcon = metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)?.takeUnless { it.isRecycled }
+        val displayIcon = metadata?.let { readArtwork(it, MediaMetadata.METADATA_KEY_DISPLAY_ICON) }
         if (album != null && (displayIcon == null ||
                 minOf(album.width, album.height) >= minOf(displayIcon.width, displayIcon.height))) {
             return album

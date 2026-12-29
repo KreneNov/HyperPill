@@ -988,6 +988,14 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
             }.getOrDefault(false)
         } ?: false
 
+    /** Where the clock's date line starts. HyperOS keeps it in place while the clock changes height. */
+    fun getClockContentTop(interactor: Any): Float {
+        val rect = safeGet(fieldInteractorMaxEditRect, interactor) as? android.graphics.Rect
+        return if (rect != null && rect.top > 0) rect.top.toFloat() else Float.NaN
+    }
+
+    fun getClockNotifMargin(interactor: Any): Int = safeGetInt(fieldInteractorClockNotifMargin, interactor, 0)
+
     fun computeNoCardClockNotifY(interactor: Any, screenHeightFallback: Float): Float {
         val rect = safeGet(fieldInteractorMaxEditRect, interactor) as? android.graphics.Rect
         val margin = safeGetInt(fieldInteractorClockNotifMargin, interactor, 0)
@@ -1186,7 +1194,8 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
     }
 
     fun mediaPackage(data: Any) = safeGet(fieldMediaPackage, data) as? String
-    fun mediaActive(data: Any) = safeGetBoolean(fieldMediaActive, data, false) && !isMediaDataResumption(data)
+    /** The only condition HyperOS checks before it shows this media as the lockscreen card. */
+    fun mediaActive(data: Any) = safeGetBoolean(fieldMediaActive, data, false)
     fun mediaPlaying(data: Any) = safeGet(fieldMediaPlaying, data) as? Boolean == true
     fun mediaDuration(data: Any) = (safeGet(fieldMediaDuration, data) as? Long ?: 0L).coerceAtLeast(0L)
 

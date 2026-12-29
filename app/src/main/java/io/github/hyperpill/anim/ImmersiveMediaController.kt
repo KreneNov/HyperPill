@@ -46,6 +46,8 @@ class ImmersiveMediaController(private val density: Float) {
     private var sleepFrom = 0f
     // Release the screen transform before entering the side lane next to FOD.
     val pullFraction get() = pull.value.coerceIn(0f, 1f) * ((flight - 0.5f) * 2.5f).coerceIn(0f, 1f)
+    /** Applied around the bottom centre of the safe area to everything that follows the finger. */
+    val pullScale get() = 1f - 0.14f * pullFraction
     val backdropAlpha: Float get() {
         val p = (flight / 0.45f).coerceAtMost(1f)
         return p * (2f - p) * (1f - 0.36f * pullFraction)
@@ -140,6 +142,14 @@ class ImmersiveMediaController(private val density: Float) {
         fun collapsesOnSleep(fullAodEnabled: Boolean, displayState: Int) = fullAodEnabled &&
             displayState != Display.STATE_OFF && displayState != Display.STATE_DOZE_SUSPEND
 
+        /**
+         * Only for a clock that the player cannot drive itself. It shrinks only when it is drawn above the
+         * player: behind it, any resize shows through the translucent backdrop. Asleep, the clock already
+         * stretches for AOD.
+         */
+        fun holdsNativeClock(active: Boolean, fallingAsleep: Boolean, coversClock: Boolean) =
+            active && !fallingAsleep && !coversClock
+
         fun startsClose(dx: Float, dy: Float, slop: Float) = dy > slop && dy > abs(dx) * 1.35f
 
         fun mustDismiss(
@@ -204,6 +214,8 @@ class ImmersiveLayoutSpec(
 
     val clock = row(top + slack * 0.48f, width, 62f * unit)
     val heroArtRect = row(clock.bottom + slack * 0.24f, art, art)
+    /** Between the status bar and the cover: where the native lockscreen clock has to fit. */
+    val clockRegion = MediaBox(0f, top, screenWidthPx.toFloat(), heroArtRect.top)
     val controlCardRect = row(safeBottom - slack * 0.28f - 174f * unit, width, 174f * unit)
     private val inner = width - 36f * unit
     val text = row(controlCardRect.top + 15f * unit, inner, 48f * unit)

@@ -125,6 +125,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     }
 
     private var immersiveRef: WeakReference<ImmersiveMediaOverlayView>? = null
+    private val immersiveClock = ImmersiveClockLayers()
+    private var immersiveOwnsClockY = false
+    private var immersiveClockFrom = Float.NaN
+    private var immersiveClockTo = Float.NaN
     private var pillViewRef: WeakReference<HyperPillView>? = null
     private var keyguardRootRef: WeakReference<ViewGroup>? = null
     private var windowRootRef: WeakReference<ViewGroup>? = null
@@ -2415,8 +2419,9 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         }
     }
 
-    /** Asleep, the clock already stretches for AOD behind the closing overlay. */
-    private fun immersiveHoldsClock() = immersiveRef?.get()?.let { it.active && !it.fallingAsleep } == true
+    private fun immersiveHoldsClock() = !immersiveClock.attached && immersiveRef?.get()?.let {
+        ImmersiveMediaController.holdsNativeClock(it.active, it.fallingAsleep, it.coversClock)
+    } == true
 
     private fun shouldStretchClockEffective(nowMs: Long = SystemClock.uptimeMillis()): Boolean =
         !immersiveHoldsClock() &&
@@ -6078,7 +6083,8 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             mediaTracker?.bindHeader(null, null)
             return
         }
-        val controller = refl.headerController(owner, data, ctx)
+        // A resumption card outlives its session, so the old controller has nothing left to report.
+        val controller = if (refl.isMediaDataResumption(data)) null else refl.headerController(owner, data, ctx)
         if (controller != null) {
             mediaTracker?.bindHeader(controller, null)
             return
@@ -6110,6 +6116,118 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         enabled = activeConfig.immersiveMediaEnabled && !state.coreHooksFailed
     )
 
+    /** Takes the native clock over for the player. Returns the view its backdrop must go under, or null. */
+    private fun attachImmersiveClock(layout: ImmersiveLayoutSpec): View? {
+        val container = resolveClockContainerView() ?: return null
+        if (container.parent !is FrameLayout || !container.isAttachedToWindow ||
+            container.visibility != View.VISIBLE || container.z < 0f || morphController.isActive
+        ) return null
+        val interactor = clockInteractorRef?.get()
+            ?: refl.getPanelClockInteractor(panelControllerRef?.get(), container)?.also {
+                clockInteractorRef = WeakReference(it)
+            } ?: return null
+        val from = if (state.shouldStretchLockscreenClock()) computeStretchedClockNotifY(interactor)
+            else refl.getInteractorCurrentStateNotifY(interactor) ?: return null
+        val to = resolveShrunkClockMinNotifY(interactor, container)
+        if (!StackClockPosition.isPosition(from) || !StackClockPosition.isPosition(to)) return null
+        val below = immersiveClock.attach(
+            container, refl.getClockSecondaryLayerView(container),
+            refl.getClockContentTop(interactor), to - refl.getClockNotifMargin(interactor), layout
+        ) ?: return null
+        cancelPendingClockDispatch()
+        resetMorphClockScrubState()
+        immersiveClockFrom = from
+        immersiveClockTo = to
+        morphClockStretchOverride = isClockCurrentlyStretched
+        activeMorphClockScrubY = from
+        immersiveOwnsClockY = true
+        return below
+    }
+
+    /** The same lock and handoff as the Pill/Stack morph, which can never run at the same time. */
+    private fun driveImmersiveClock(motion: ImmersiveMediaController) {
+        if (!immersiveClock.attached) return
+        immersiveClock.apply(motion)
+        if (!immersiveOwnsClockY) return
+        if (motion.fallingAsleep || morphController.isActive) {
+            // HyperOS starts its AOD clock animation now and needs its own height back.
+            releaseImmersiveClockY()
+            return
+        }
+        val interactor = clockInteractorRef?.get()
+        val container = clockContainerRef?.get()
+        val p = motion.flight
+        val y = immersiveClockFrom + (immersiveClockTo - immersiveClockFrom) * p
+        val stretch = when {
+            p <= CLOCK_EARLY_STRETCH_ENTER_PROGRESS -> true
+            p >= CLOCK_EARLY_STRETCH_EXIT_PROGRESS -> false
+            else -> morphClockStretchOverride ?: isClockCurrentlyStretched
+        }
+        val flip = stretch != morphClockStretchOverride
+        val move = lastMorphScrubClockY.isNaN() || abs(y - lastMorphScrubClockY) >= CLOCK_SCRUB_MIN_DELTA_PX
+        val settling = motion.state == ImmersiveMediaController.State.COLLAPSING
+        if (move || flip) activeMorphClockScrubY = y
+        if (settling && !clockHandoff.settleTargetY.isFinite()) {
+            clockHandoff.beginSettle(immersiveClockFrom, nativeClock(interactor, container))
+        } else if (!settling) {
+            clockHandoff.clear()
+        }
+        if (!move && !flip) return
+        isDispatchingClockStretch = true
+        try {
+            if (flip) {
+                morphClockStretchOverride = stretch
+                isClockCurrentlyStretched = stretch
+                refl.dispatchClockHasNotification(
+                    panelControllerRef?.get(), container, !stretch && state.hasAnyLockscreenContent
+                )
+            }
+            if (move) {
+                lastMorphScrubClockY = y
+                lastDispatchedClockY = y
+                refl.dispatchClockNotifYScrub(interactor, container, y)
+            }
+        } finally {
+            isDispatchingClockStretch = false
+        }
+    }
+
+    /** Gives the clock's height back to HyperOS, at the place the lockscreen needs right now. */
+    private fun releaseImmersiveClockY() {
+        if (!immersiveOwnsClockY) return
+        immersiveOwnsClockY = false
+        // A morph that has just started owns the same lock already.
+        if (morphController.isActive) return
+        val now = SystemClock.uptimeMillis()
+        val interactor = clockInteractorRef?.get()
+        val container = clockContainerRef?.get()
+        if (interactor == null || !state.shouldStretchLockscreenClock(now)) {
+            resetMorphClockScrubState()
+            syncClockStretchState(now, immediate = true)
+            return
+        }
+        val y = computeStretchedClockNotifY(interactor)
+        activeMorphClockScrubY = y
+        isDispatchingClockStretch = true
+        try {
+            if (morphClockStretchOverride != true) {
+                morphClockStretchOverride = true
+                refl.dispatchClockHasNotification(panelControllerRef?.get(), container, false)
+            }
+            clockHandoff.finishSettle(y, nativeClock(interactor, container))
+            isClockCurrentlyStretched = true
+            lastDispatchedClockY = y
+        } finally {
+            isDispatchingClockStretch = false
+            resetMorphClockScrubState()
+        }
+    }
+
+    private fun releaseImmersiveClock() {
+        immersiveClock.release()
+        HyperLogger.safeRun("releaseImmersiveClock") { releaseImmersiveClockY() }
+    }
+
     private fun openImmersive() {
         if (!immersiveAllowed(asleep = false) || !state.shouldShowPill()) return
         val pill = pillViewRef?.get() ?: return
@@ -6129,7 +6247,12 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         )
         if (layout.unit <= 0f) return
         val overlay = immersiveRef?.get() ?: ImmersiveMediaOverlayView(
-            root.context, ::immersiveAllowed, ::retireImmersive, ::scheduleRender
+            root.context, ::immersiveAllowed, ::retireImmersive,
+            onFrame = { HyperLogger.safeRun("driveImmersiveClock") { driveImmersiveClock(it) } },
+            onCollapsed = {
+                releaseImmersiveClock()
+                scheduleRender()
+            }
         ) { cmd, ms ->
             mediaTracker?.perform(cmd, ms) == true
         }.also { immersiveRef = WeakReference(it) }
@@ -6163,16 +6286,24 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             while (parent.parent !== root) parent = parent.parent as? View ?: return true
             return parent.z < z || (parent.z == z && root.indexOfChild(parent) < root.indexOfChild(overlay))
         }
-        val shortcut = systemView("keyguard_shortcut_container")?.takeIf { covered(it) }
+        val nativeClock = HyperLogger.safeRun("attachImmersiveClock") { attachImmersiveClock(layout) }
+        // Above the clock's layer HyperOS keeps drawing its own shortcuts.
+        val shortcut = if (nativeClock != null) null
+            else systemView("keyguard_shortcut_container")?.takeIf { covered(it) }
         val node = shortcut?.let {
             runCatching { XposedHelpers.getObjectField(it, "mRenderNode") as? android.graphics.RenderNode }.getOrNull()
         }
         if (HyperLogger.safeRun("ImmersiveMedia.show") {
                 overlay.applyConfig(activeConfig)
-                overlay.show(pill, layout, track, covered(resolveClockContainerView()), shortcut, node)
-                syncClockStretchState(SystemClock.uptimeMillis(), immediate = true)
+                overlay.show(pill, layout, track,
+                    nativeClock == null && covered(resolveClockContainerView()), shortcut, node, nativeClock)
             } == null
-        ) overlay.dismissImmediately()
+        ) {
+            overlay.dismissImmediately()
+            releaseImmersiveClock()
+        } else if (immersiveHoldsClock()) {
+            syncClockStretchState(SystemClock.uptimeMillis(), immediate = true)
+        }
     }
 
     /** Called by every sleep signal, in whatever order HyperOS sends them. Only the first one counts. */
@@ -6206,6 +6337,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     private fun detachImmersive() {
         val overlay = immersiveRef?.get() ?: return
         overlay.dismissImmediately()
+        overlay.detachScene()
         (overlay.parent as? ViewGroup)?.removeView(overlay)
         immersiveRef = null
     }
