@@ -17,6 +17,7 @@ import androidx.core.graphics.ColorUtils
 import io.github.hyperpill.anim.ArtworkGate
 import io.github.hyperpill.anim.ImmersiveLayoutSpec
 import io.github.hyperpill.media.ImmersiveTrack
+import io.github.hyperpill.media.WaveColors
 import java.util.concurrent.Executors
 
 /** Palette work runs once per cover, never on the SystemUI render path. */
@@ -113,6 +114,8 @@ internal class ImmersiveBackdrop {
     }
 
     val accent get() = colors[1]
+    val waveBack get() = colors[3]
+    val waveMiddle get() = colors[4]
 
     fun advance(dt: Float, animate: Boolean) {
         if (animate) time += dt
@@ -161,7 +164,9 @@ internal class ImmersiveBackdrop {
     }
 
     companion object {
-        private val DEFAULT = intArrayOf(0xff111321.toInt(), 0xff634262.toInt(), 0xff293954.toInt())
+        /** Top, glow and bottom of the backdrop, then the two colours of the seek bar wave. */
+        private val DEFAULT = intArrayOf(0xff111321.toInt(), 0xff634262.toInt(), 0xff293954.toInt(),
+            WaveColors.BACK, WaveColors.MIDDLE)
         private val palettes = LruCache<String, Palette>(16)
         private val worker = Executors.newSingleThreadExecutor { task ->
             Thread(task, "HyperPill-Palette").apply { isDaemon = true }
@@ -211,7 +216,7 @@ internal class ImmersiveBackdrop {
                 edge(0, 0.43f),
                 ColorUtils.blendARGB(vibrant, 0xff181524.toInt(), 0.38f),
                 edge(20 * 24, 0.34f)
-            ))
+            ) + WaveColors.pick(pixels))
         }
 
         private const val MESH = """

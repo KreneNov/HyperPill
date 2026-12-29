@@ -40,6 +40,7 @@ import io.github.hyperpill.anim.ImmersiveLayoutSpec
 import io.github.hyperpill.anim.ImmersiveMediaController
 import io.github.hyperpill.anim.ImmersiveMediaController.State
 import io.github.hyperpill.anim.MediaBox
+import io.github.hyperpill.anim.SeekWave
 import io.github.hyperpill.anim.Spring1D
 import io.github.hyperpill.media.ImmersiveTrack
 import io.github.hyperpill.media.MediaCommand
@@ -76,6 +77,9 @@ class ImmersiveMediaOverlayView(
     private val glyphs = MediaGlyphs()
     private val presses = Array(3) { Spring1D(1f, ColorOsSpring.PRESS_EXIT) }
     private val thickness = Spring1D(0f, ColorOsSpring.PRESS_EXIT)
+    private val wave = SeekWave()
+    private val wavePath = Path()
+    private var sceneSkipped = false
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private var gate = ArtworkGate()
     private var candidatePalette: ImmersiveBackdrop.Palette? = null
@@ -325,6 +329,7 @@ class ImmersiveMediaOverlayView(
         motion = ImmersiveMediaController(layout.density)
         motion.expand()
         hero.size = 0f
+        wave.reset()
         backdrop.start(layout)
         val d = layout.unit
         title.textSize = 19f * d
@@ -563,6 +568,7 @@ class ImmersiveMediaOverlayView(
     }
 
     override fun run() {
+        val ambient = ambientFrame
         scheduled = false
         ambientFrame = false
         if (!active) return
@@ -594,6 +600,7 @@ class ImmersiveMediaOverlayView(
         spec.interpolateCard(card, p)
         spec.interpolateHero(hero, p, motion.playScale, card)
         var moving = thickness.step(dt)
+        moving = wave.advance(dt, media.snapshot.isPlaying && !seeking && !fallingAsleep) || moving
         for (press in presses) moving = press.step(dt) || moving
         if (switchFraction < 1f) {
             switchFraction = (switchFraction + dt / 0.42f).coerceAtMost(1f)
@@ -624,17 +631,19 @@ class ImmersiveMediaOverlayView(
                 minutes /= 10
             } while (minutes > 0)
         }
-        sceneView.invalidate()
+        val busy = moving || motion.moving || motion.state == State.EXPANDING || motion.state == State.COLLAPSING ||
+            scrolling || switchFraction < 1f || backdrop.changing || seeking
+        // The wave needs twice the frames of the slow light, but only on the card.
+        sceneSkipped = ambient && !busy && wave.visible && !sceneSkipped
+        if (!sceneSkipped) sceneView.invalidate()
         controlsView.place()
         dockingCoverView.sync()
-        if (moving || motion.moving || motion.state == State.EXPANDING || motion.state == State.COLLAPSING ||
-            scrolling || switchFraction < 1f || backdrop.changing || seeking
-        ) {
+        if (busy) {
             wake()
         } else if (optimisticUntil != 0L || line.speed != 0f || (backdrop.breathing && media.snapshot.isPlaying)) {
             // No 120 Hz polling while only the slow light or playback position changes.
             ambientFrame = true
-            postOnAnimationDelayed(this, 24L)
+            postOnAnimationDelayed(this, if (wave.visible) 8L else 24L)
         }
     }
 
@@ -814,6 +823,12 @@ class ImmersiveMediaOverlayView(
         paint.color = Color.WHITE
         paint.alpha = (alpha * 70).toInt()
         canvas.drawRoundRect(seek.left, y - r, seek.right, y + r, r, r, paint)
+        if (wave.visible) {
+            drawWave(canvas, SeekWave.Layer.BACK, backdrop.waveBack, seek.left, end, y, 0.72f * alpha)
+            drawWave(canvas, SeekWave.Layer.MIDDLE, backdrop.waveMiddle, seek.left, end, y, 0.6f * alpha)
+            drawWave(canvas, SeekWave.Layer.FRONT, WAVE_FRONT, seek.left, end, y, 0.85f * alpha)
+            paint.color = Color.WHITE
+        }
         paint.alpha = (alpha * 238).toInt()
         canvas.drawRoundRect(seek.left, y - r, end, y + r, r, r, paint)
         val light = canvas.save()
@@ -830,6 +845,30 @@ class ImmersiveMediaOverlayView(
         canvas.drawText(elapsed, timeStart, elapsed.size - timeStart, seek.left, seek.bottom - 8f * d, time)
         time.textAlign = Paint.Align.RIGHT
         canvas.drawText(total, seek.right, seek.bottom - 8f * d, time)
+    }
+
+    /** Rises from the middle of the bar, which is drawn over its base. */
+    private fun drawWave(
+        canvas: Canvas, layer: SeekWave.Layer, color: Int, start: Float, end: Float, y: Float, alpha: Float
+    ) {
+        val d = spec.unit
+        val width = (end - start) / d
+        if (width <= 0f) return
+        val step = min(WAVE_STEP, width / 16f)
+        wavePath.rewind()
+        wavePath.moveTo(start, y)
+        var x = step
+        while (x < width) {
+            // Start at the top edge of the bar, so that a low crest is not hidden behind it.
+            val height = wave.heightAt(layer, x, width)
+            wavePath.lineTo(start + x * d, y - (height + 1.75f * (height * 2f).coerceAtMost(1f)) * d)
+            x += step
+        }
+        wavePath.lineTo(end, y)
+        wavePath.close()
+        paint.color = color
+        paint.alpha = (255f * alpha).toInt()
+        canvas.drawPath(wavePath, paint)
     }
 
     private fun buttonX(i: Int) = spec.controls.cx + (i - 1) * (spec.controls.width / 2 - 30f * spec.unit)
@@ -961,5 +1000,7 @@ class ImmersiveMediaOverlayView(
 
     private companion object {
         const val SLEEP_LIMIT_MS = 600L
+        const val WAVE_STEP = 3f
+        const val WAVE_FRONT = 0xfff0f0fa.toInt()
     }
 }
