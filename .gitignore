@@ -16,3 +16,13 @@ backups/
 refs/
 refs_coloros17/
 mi14_sysui/
+
+# Release signing secrets
+keystore.properties
+*.jks
+*.keystore
+
+# Release signing secrets
+keystore.properties
+*.jks
+*.keystore
