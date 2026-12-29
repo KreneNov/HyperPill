@@ -32,6 +32,9 @@ internal enum class SettingsIcon(private val data: String) {
         val path = PathParser.createPathFromPathData(data)
         return ShapeDrawable(PathShape(path, 24f, 24f)).apply {
             setBounds(0, 0, size, size)
+            // ImageView draws nothing for a drawable without an intrinsic size.
+            intrinsicWidth = size
+            intrinsicHeight = size
             paint.color = tint
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 1.8f

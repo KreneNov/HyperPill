@@ -490,6 +490,37 @@ class ImmersiveMediaControllerTest {
         }
     }
 
+    @Test fun lateFramePausesTheSleepExitInsteadOfJumping() {
+        // SystemUI is busiest right as the panel starts to sleep, so frames of 50 ms do happen there.
+        val c = shown()
+        c.collapse(fast = true)
+        repeat(6) { c.step(dt) }
+        val before = c.flight
+        c.step(0.05f)
+        val late = before - c.flight
+        val next = c.flight
+        c.step(1f / 60f)
+        assertTrue("late frame moved $late", late < 1.6f * (next - c.flight))
+    }
+
+    @Test fun coverRisesAboveTheGlassOnlyAfterTheLabelsAreGone() {
+        val c = shown()
+        assertEquals(0f, c.coverOverGlass, 0f)
+        c.collapse(fast = true)
+        var last = 0f
+        while (c.state != State.HIDDEN) {
+            c.step(dt)
+            val a = c.coverOverGlass
+            assertTrue(a >= last || c.state == State.HIDDEN)
+            // Never over readable labels or a pulled scene, never missing from the shrinking shell.
+            if (a > 0f) assertEquals(0f, c.cardContentAlpha, 0f)
+            if (a > 0f) assertEquals(0f, c.pullFraction, 0f)
+            if (c.flight <= 0.34f) assertEquals(1f, a, 0.001f)
+            assertTrue("pop of ${a - last}", a - last < 0.6f)
+            last = a
+        }
+    }
+
     @Test fun repeatedSleepSignalsDoNotRestartTheExit() {
         val once = shown()
         val repeated = shown()

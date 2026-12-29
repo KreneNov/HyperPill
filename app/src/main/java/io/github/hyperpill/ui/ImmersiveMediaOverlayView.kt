@@ -171,11 +171,13 @@ class ImmersiveMediaOverlayView(
 
     private val sceneView = ImmersiveBackdropCanvasView(context)
     private val controlsView = ImmersiveControlCardView(context)
+    private val dockingCoverView = DockingCoverView(context)
 
     init {
         visibility = GONE
         addView(sceneView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(controlsView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        addView(dockingCoverView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     fun applyConfig(value: HyperPillConfig) {
@@ -202,8 +204,31 @@ class ImmersiveMediaOverlayView(
                 clipRound(canvas, screen.width, screen.height, 64f * spec.density * pull)
             }
             backdrop.draw(canvas, motion.backdropAlpha)
-            drawArtwork(canvas)
+            drawArtwork(canvas, 1f, aboveGlass = false)
             if (showClock && motion.clockAlpha > 0f) drawClock(canvas, motion.clockAlpha)
+            canvas.restoreToCount(save)
+        }
+    }
+
+    /** Keeps the cover in sight while it shrinks into the glass; the scene below it is behind the card. */
+    private inner class DockingCoverView(context: Context) : View(context) {
+        init {
+            visibility = INVISIBLE
+        }
+
+        fun sync() {
+            val shown = active && motion.coverOverGlass > 0f
+            visibility = if (shown) VISIBLE else INVISIBLE
+            if (shown) invalidate()
+        }
+
+        // coverOverGlass starts only after the pull transform has ended, so none is needed here.
+        override fun onDraw(canvas: Canvas) {
+            val opacity = motion.coverOverGlass
+            if (hero.size <= 0f || motion.flight <= 0f || opacity <= 0f) return
+            val save = canvas.save()
+            canvas.translate(-location[0].toFloat(), -location[1].toFloat())
+            drawArtwork(canvas, opacity, aboveGlass = true)
             canvas.restoreToCount(save)
         }
     }
@@ -460,6 +485,7 @@ class ImmersiveMediaOverlayView(
         motion.dismissImmediately()
         controlsView.material.sync(false)
         controlsView.alpha = 0f
+        dockingCoverView.visibility = INVISIBLE
         resetTouch()
         thickness.snapTo(0f)
         for (press in presses) press.snapTo(1f)
@@ -493,6 +519,7 @@ class ImmersiveMediaOverlayView(
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         getLocationOnScreen(location)
         sceneView.layout(0, 0, right - left, bottom - top)
+        dockingCoverView.layout(0, 0, right - left, bottom - top)
         if (active && hero.size > 0f) controlsView.place()
     }
 
@@ -569,6 +596,7 @@ class ImmersiveMediaOverlayView(
         }
         sceneView.invalidate()
         controlsView.place()
+        dockingCoverView.sync()
         if (moving || motion.moving || motion.state == State.EXPANDING || motion.state == State.COLLAPSING ||
             scrolling || switchFraction < 1f || backdrop.changing || seeking
         ) {
@@ -617,7 +645,7 @@ class ImmersiveMediaOverlayView(
 
     private val mix get() = switchFraction * switchFraction * (3f - 2f * switchFraction)
 
-    private fun drawArtwork(canvas: Canvas) {
+    private fun drawArtwork(canvas: Canvas, opacity: Float, aboveGlass: Boolean) {
         if (cover == null && outgoing == null) return
         val save = canvas.save()
         val fod = spec.safeFodExclusionRect
@@ -632,7 +660,7 @@ class ImmersiveMediaOverlayView(
         val size = hero.size
         val radius = hero.cornerRadius
         canvas.translate(hero.left, hero.top)
-        val shadow = hero.shadow
+        val shadow = if (aboveGlass) 0f else hero.shadow
         if (shadow > 0f) {
             paint.color = backdrop.accent
             paint.style = Paint.Style.STROKE
@@ -652,17 +680,21 @@ class ImmersiveMediaOverlayView(
         val scale = size / spec.heroArtRect.width
         canvas.scale(scale, scale)
         val t = mix
-        if (outgoing != null) drawCover(canvas, outgoing, outgoingArtNode, 1f + 0.06f * t, (1f - t) * coverAlpha)
-        drawCover(canvas, cover, incomingArtNode, 0.95f + 0.05f * t, t * coverAlpha)
+        val alpha = coverAlpha * opacity
+        if (outgoing != null) drawCover(canvas, outgoing, outgoingArtNode, 1f + 0.06f * t, (1f - t) * alpha, aboveGlass)
+        drawCover(canvas, cover, incomingArtNode, 0.95f + 0.05f * t, t * alpha, aboveGlass)
         canvas.restoreToCount(save)
     }
 
-    private fun drawCover(canvas: Canvas, layer: Cover?, node: RenderNode, scale: Float, alpha: Float) {
+    private fun drawCover(
+        canvas: Canvas, layer: Cover?, node: RenderNode, scale: Float, alpha: Float, aboveGlass: Boolean
+    ) {
         if (layer == null || layer.bitmap.isRecycled || alpha <= 0f) return
         val save = canvas.save()
         val cx = spec.heroArtRect.cx
         canvas.scale(scale, scale, cx, cx)
-        if (switchFraction < 1f && canvas.isHardwareAccelerated && node.hasDisplayList()) {
+        // A node has one alpha per frame, and the scene already uses it for the layer below the glass.
+        if (!aboveGlass && switchFraction < 1f && canvas.isHardwareAccelerated && node.hasDisplayList()) {
             drawNode(canvas, node, alpha, 8)
         } else {
             drawBitmapLayer(canvas, layer, hero.feather, alpha)
@@ -898,6 +930,6 @@ class ImmersiveMediaOverlayView(
     }
 
     private companion object {
-        const val SLEEP_LIMIT_MS = 450L
+        const val SLEEP_LIMIT_MS = 600L
     }
 }

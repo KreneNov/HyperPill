@@ -270,6 +270,13 @@ class PillRuntimeState {
     val isContainerInNumberState: Boolean
         get() = containerStackStateName == "NUMBER"
 
+    /**
+     * HyperOS writes a row's own hidden alpha only when the container value changes or the row is
+     * attached. A row that missed it (seen without AOD) stays visible although the container is hidden.
+     */
+    fun mustHideNormalRow(hiddenByHyperOs: Boolean, alreadyHeld: Boolean): Boolean =
+        !isContainerInNumberState || !isContainerNumAlphaHidden || !hiddenByHyperOs || alreadyHeld
+
     val hasAnyNormalNotifications: Boolean
         get() = notificationCount > 0 || appNotifGroups.isNotEmpty()
 

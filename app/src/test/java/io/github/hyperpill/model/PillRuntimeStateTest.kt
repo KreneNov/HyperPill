@@ -437,4 +437,27 @@ class PillRuntimeStateTest {
         state.clearStaleUserSelection()
         assertEquals(null, state.userSelectedCardKey)
     }
+
+    @Test
+    fun rowThatHyperOsForgotToHideIsHiddenEvenWhenTheContainerSaysNumber() {
+        val state = PillRuntimeState().apply {
+            containerStackStateName = "NUMBER"
+            containerNumAlpha = 0f
+        }
+        // USB debugging row without AOD: the container is collapsed but this row still draws.
+        assertTrue(state.mustHideNormalRow(hiddenByHyperOs = false, alreadyHeld = false))
+        // Properly hidden rows stay native, and a row we already hold is not let go halfway.
+        assertFalse(state.mustHideNormalRow(hiddenByHyperOs = true, alreadyHeld = false))
+        assertTrue(state.mustHideNormalRow(hiddenByHyperOs = true, alreadyHeld = true))
+    }
+
+    @Test
+    fun everyRowIsHiddenUntilTheContainerItselfIsHidden() {
+        val state = PillRuntimeState()
+        for ((stack, alpha) in listOf("STACK" to 0f, "NUMBER" to Float.NaN, "NUMBER" to 0.4f)) {
+            state.containerStackStateName = stack
+            state.containerNumAlpha = alpha
+            assertTrue(state.mustHideNormalRow(hiddenByHyperOs = true, alreadyHeld = false))
+        }
+    }
 }

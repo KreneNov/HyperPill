@@ -54,6 +54,8 @@ class ImmersiveMediaController(private val density: Float) {
     // Use the same envelope on reversals. Fade labels, scrubber and transport
     // before the cover docks, even when the outgoing track is still fading.
     val cardContentAlpha get() = ((flight - 0.52f) / 0.48f).coerceIn(0f, 1f)
+    /** Opacity of the cover copy drawn above the glass, which would otherwise hide the shrinking cover. */
+    val coverOverGlass get() = ((0.5f - flight) / 0.16f).coerceIn(0f, 1f)
     val moving get() = !travel.isSettled || !hero.isSettled || !breath.isSettled || !pull.isSettled
 
     fun expand() {
@@ -112,8 +114,10 @@ class ImmersiveMediaController(private val density: Float) {
         pull.snapTo(0f)
     }
 
-    fun step(seconds: Float) {
+    fun step(elapsed: Float) {
         if (state == State.HIDDEN) return
+        // SystemUI drops frames as it starts to doze. Continue from there instead of skipping ahead.
+        val seconds = if (fallingAsleep) elapsed.coerceAtMost(SLEEP_MAX_FRAME) else elapsed
         pull.step(seconds)
         breath.step(seconds)
         val moving = travel.step(seconds) or hero.step(seconds)
@@ -130,6 +134,7 @@ class ImmersiveMediaController(private val density: Float) {
 
     companion object {
         private const val SLEEP_DOCKED = 0.01f
+        private const val SLEEP_MAX_FRAME = 0.02f
 
         /** Nobody sees a dark panel, and DOZE_SUSPEND may never present the last frames. */
         fun collapsesOnSleep(fullAodEnabled: Boolean, displayState: Int) = fullAodEnabled &&

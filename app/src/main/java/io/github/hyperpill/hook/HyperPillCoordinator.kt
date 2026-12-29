@@ -3359,7 +3359,8 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                                     ) {
                                         morphController.reapplyCardTransformsNow()
                                     } else if (!morphController.shouldDeferCardSuppression &&
-                                        shouldSuppressNonFocusNormalRows()
+                                        shouldSuppressNonFocusNormalRows() &&
+                                        state.mustHideNormalRow(refl.isRowNumStateAlphaHidden(child), alreadyHeld = false)
                                     ) {
                                         enforceNormalRowSuppressed(child)
                                         suppressedNormalRows.add(child)
@@ -5539,6 +5540,11 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                                 continue
                             }
                             if (activeFocusRows.contains(child)) continue
+                            if (!state.mustHideNormalRow(
+                                    hiddenByHyperOs = refl.isRowNumStateAlphaHidden(child),
+                                    alreadyHeld = suppressedNormalRows.contains(child)
+                                )
+                            ) continue
                             activeNormalRows.add(child)
                             enforceNormalRowSuppressed(child)
                             suppressedNormalRows.add(child)
@@ -5615,17 +5621,14 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         }
     }
 
+    /** Whether rows may be hidden at all. [PillRuntimeState.mustHideNormalRow] then decides per row. */
     private fun shouldSuppressNonFocusNormalRows(nowMs: Long = SystemClock.uptimeMillis()): Boolean {
         if (!state.shouldSuppressLockscreenCards(nowMs)) return false
-        val onKeyguardOrSleepOrAod = state.barState == PillConstants.BAR_STATE_KEYGUARD ||
+        return state.barState == PillConstants.BAR_STATE_KEYGUARD ||
             state.unlockReleaseGate.isHeldAt(nowMs) ||
             state.isInFullAod ||
             state.isGoingToSleep ||
             !state.isDeviceInteractive
-        if (!onKeyguardOrSleepOrAod) return false
-        return !state.isContainerInNumberState ||
-            state.containerNumAlpha.isNaN() ||
-            state.containerNumAlpha > PillConstants.DOZE_HIDDEN_THRESHOLD
     }
 
     private fun areAllNonFocusNormalRowsSuppressed(): Boolean {
