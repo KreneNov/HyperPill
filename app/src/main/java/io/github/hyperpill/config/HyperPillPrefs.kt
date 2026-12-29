@@ -22,19 +22,23 @@ object HyperPillPrefs {
     const val KEY_PILL_MAX_WIDTH_DP = "pill_max_width_dp"
     const val KEY_VERTICAL_LIFT_PX = "vertical_lift_px"
     const val KEY_PLACEMENT_MODE = "placement_mode"
+    const val KEY_LIQUID_GLASS = "hyperos_liquid_glass"
     const val KEY_LIQUID_GLASS_ENABLED = "liquid_glass_enabled"
     const val KEY_EDGE_SHEEN_ENABLED = "edge_sheen_enabled"
     const val KEY_AMBIENT_TINT_ENABLED = "ambient_tint_enabled"
     const val KEY_AMBIENT_TINT_STRENGTH_PERCENT = "ambient_tint_strength_percent"
+    const val KEY_IMMERSIVE_MEDIA_ENABLED = "immersive_media_enabled"
     const val KEY_MINI_EQUALIZER_ENABLED = "mini_equalizer_enabled"
     const val KEY_BACKGROUND_BLUR_RADIUS_PX = "background_blur_radius_px"
     const val KEY_CLOCK_DEPTH_ALPHA_PERCENT = "clock_depth_alpha_percent"
     const val KEY_SHOW_ON_FULL_AOD = "show_on_full_aod"
     const val KEY_AOD_ALPHA_PERCENT = "aod_alpha_percent"
     const val KEY_ALWAYS_COLLAPSE_ON_LOCK = "always_collapse_on_lock"
+    /** Settings app only. SystemUI never reads it and a reset keeps it. */
+    const val KEY_APP_LANGUAGE = "app_language"
     const val KEY_CONFIG_UPDATED_AT_MS = "config_updated_at_ms"
     const val KEY_CONFIG_SCHEMA_VERSION = "config_schema_version"
-    const val CURRENT_CONFIG_SCHEMA_VERSION = 3
+    const val CURRENT_CONFIG_SCHEMA_VERSION = 4
 
     data class AppPrefsHandle(
         val prefs: SharedPreferences,
@@ -75,12 +79,14 @@ object HyperPillPrefs {
             verticalLiftPx = prefs.getInt(KEY_VERTICAL_LIFT_PX, d.verticalLiftPx),
             placementMode = PillPlacementMode.fromPref(prefs.getString(KEY_PLACEMENT_MODE, null)),
             liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, d.liquidGlassEnabled),
+            liquidGlass = prefs.getBoolean(KEY_LIQUID_GLASS, d.liquidGlass),
             edgeSheenEnabled = prefs.getBoolean(KEY_EDGE_SHEEN_ENABLED, d.edgeSheenEnabled),
             ambientTintEnabled = prefs.getBoolean(KEY_AMBIENT_TINT_ENABLED, d.ambientTintEnabled),
             ambientTintStrengthPercent = prefs.getInt(
                 KEY_AMBIENT_TINT_STRENGTH_PERCENT,
                 d.ambientTintStrengthPercent
             ),
+            immersiveMediaEnabled = prefs.getBoolean(KEY_IMMERSIVE_MEDIA_ENABLED, d.immersiveMediaEnabled),
             miniEqualizerEnabled = prefs.getBoolean(KEY_MINI_EQUALIZER_ENABLED, d.miniEqualizerEnabled),
             backgroundBlurRadiusPx = migratedBlurRadius,
             clockDepthAlphaPercent = migratedClockDepth,
@@ -102,9 +108,11 @@ object HyperPillPrefs {
             .putInt(KEY_VERTICAL_LIFT_PX, safe.verticalLiftPx)
             .putString(KEY_PLACEMENT_MODE, safe.placementMode.prefValue)
             .putBoolean(KEY_LIQUID_GLASS_ENABLED, safe.liquidGlassEnabled)
+            .putBoolean(KEY_LIQUID_GLASS, safe.liquidGlass)
             .putBoolean(KEY_EDGE_SHEEN_ENABLED, safe.edgeSheenEnabled)
             .putBoolean(KEY_AMBIENT_TINT_ENABLED, safe.ambientTintEnabled)
             .putInt(KEY_AMBIENT_TINT_STRENGTH_PERCENT, safe.ambientTintStrengthPercent)
+            .putBoolean(KEY_IMMERSIVE_MEDIA_ENABLED, safe.immersiveMediaEnabled)
             .putBoolean(KEY_MINI_EQUALIZER_ENABLED, safe.miniEqualizerEnabled)
             .putInt(KEY_BACKGROUND_BLUR_RADIUS_PX, safe.backgroundBlurRadiusPx)
             .putInt(KEY_CLOCK_DEPTH_ALPHA_PERCENT, safe.clockDepthAlphaPercent)
@@ -123,9 +131,11 @@ object HyperPillPrefs {
         intent.putExtra(KEY_VERTICAL_LIFT_PX, safe.verticalLiftPx)
         intent.putExtra(KEY_PLACEMENT_MODE, safe.placementMode.prefValue)
         intent.putExtra(KEY_LIQUID_GLASS_ENABLED, safe.liquidGlassEnabled)
+        intent.putExtra(KEY_LIQUID_GLASS, safe.liquidGlass)
         intent.putExtra(KEY_EDGE_SHEEN_ENABLED, safe.edgeSheenEnabled)
         intent.putExtra(KEY_AMBIENT_TINT_ENABLED, safe.ambientTintEnabled)
         intent.putExtra(KEY_AMBIENT_TINT_STRENGTH_PERCENT, safe.ambientTintStrengthPercent)
+        intent.putExtra(KEY_IMMERSIVE_MEDIA_ENABLED, safe.immersiveMediaEnabled)
         intent.putExtra(KEY_MINI_EQUALIZER_ENABLED, safe.miniEqualizerEnabled)
         intent.putExtra(KEY_BACKGROUND_BLUR_RADIUS_PX, safe.backgroundBlurRadiusPx)
         intent.putExtra(KEY_CLOCK_DEPTH_ALPHA_PERCENT, safe.clockDepthAlphaPercent)
@@ -139,6 +149,7 @@ object HyperPillPrefs {
         val hasAnyKey = intent.hasExtra(KEY_PILL_HEIGHT_DP) ||
             intent.hasExtra(KEY_PILL_MAX_WIDTH_DP) ||
             intent.hasExtra(KEY_LIQUID_GLASS_ENABLED) ||
+            intent.hasExtra(KEY_LIQUID_GLASS) ||
             intent.hasExtra(KEY_CONFIG_UPDATED_AT_MS)
         if (!hasAnyKey) return null
 
@@ -149,12 +160,14 @@ object HyperPillPrefs {
             verticalLiftPx = intent.getIntExtra(KEY_VERTICAL_LIFT_PX, d.verticalLiftPx),
             placementMode = PillPlacementMode.fromPref(intent.getStringExtra(KEY_PLACEMENT_MODE)),
             liquidGlassEnabled = intent.getBooleanExtra(KEY_LIQUID_GLASS_ENABLED, d.liquidGlassEnabled),
+            liquidGlass = intent.getBooleanExtra(KEY_LIQUID_GLASS, d.liquidGlass),
             edgeSheenEnabled = intent.getBooleanExtra(KEY_EDGE_SHEEN_ENABLED, d.edgeSheenEnabled),
             ambientTintEnabled = intent.getBooleanExtra(KEY_AMBIENT_TINT_ENABLED, d.ambientTintEnabled),
             ambientTintStrengthPercent = intent.getIntExtra(
                 KEY_AMBIENT_TINT_STRENGTH_PERCENT,
                 d.ambientTintStrengthPercent
             ),
+            immersiveMediaEnabled = intent.getBooleanExtra(KEY_IMMERSIVE_MEDIA_ENABLED, d.immersiveMediaEnabled),
             miniEqualizerEnabled = intent.getBooleanExtra(KEY_MINI_EQUALIZER_ENABLED, d.miniEqualizerEnabled),
             backgroundBlurRadiusPx = intent.getIntExtra(KEY_BACKGROUND_BLUR_RADIUS_PX, d.backgroundBlurRadiusPx),
             clockDepthAlphaPercent = intent.getIntExtra(KEY_CLOCK_DEPTH_ALPHA_PERCENT, d.clockDepthAlphaPercent),

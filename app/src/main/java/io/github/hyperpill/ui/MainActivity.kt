@@ -1,99 +1,83 @@
 package io.github.hyperpill.ui
 
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
-import android.widget.FrameLayout
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.LinearLayout.LayoutParams
 import android.widget.TextView
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.NestedScrollView
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.slider.LabelFormatter
 import com.google.android.material.slider.Slider
 import com.google.android.material.snackbar.Snackbar
+import io.github.hyperpill.BuildConfig
+import io.github.hyperpill.R
+import io.github.hyperpill.config.AppLanguage
 import io.github.hyperpill.config.HyperPillConfig
 import io.github.hyperpill.config.HyperPillPrefs
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
-
-    private val density by lazy { resources.displayMetrics.density }
-    private fun dp(v: Float): Int = (v * density).roundToInt()
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+    private val ink get() = getColor(R.color.ink)
+    private val muted get() = getColor(R.color.muted)
+    private val accent get() = getColor(R.color.accent)
+    private val onAccent get() = getColor(R.color.on_accent)
+    private val secondary get() = getColor(R.color.secondary_button)
+    private val version = "v${BuildConfig.VERSION_NAME}"
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val debouncedPersistRunnable = Runnable {
-        persistAndBroadcast(showErrors = false)
-    }
-
+    private val debouncedPersistRunnable = Runnable { persistAndBroadcast(showErrors = false) }
     private lateinit var prefsHandle: HyperPillPrefs.AppPrefsHandle
-    private var currentConfig: HyperPillConfig = HyperPillConfig.DEFAULT
-    private var isPreviewInAod: Boolean = false
-    private var isBindingUi: Boolean = false
-    private var hasPendingPersist: Boolean = false
-
-    // Header & status
+    private var currentConfig = HyperPillConfig.DEFAULT
+    private var isPreviewInAod = false
+    private var isBindingUi = false
+    private var hasPendingPersist = false
     private lateinit var rootContainer: LinearLayout
-    private lateinit var previewContainer: LinearLayout
     private lateinit var bottomBar: LinearLayout
     private lateinit var previewView: PillPreviewView
-    private lateinit var chipModeToggle: Chip
-    private lateinit var chipTestSheen: Chip
 
-    // Card 1: Size & Position
-    private lateinit var sliderHeight: Slider
-    private lateinit var valueHeight: TextView
-    private lateinit var sliderMaxWidth: Slider
-    private lateinit var valueMaxWidth: TextView
-    private lateinit var subtitleMaxWidth: TextView
-    private lateinit var sliderVerticalLift: Slider
-    private lateinit var valueVerticalLift: TextView
-
-    // Card 2: Liquid Glass & Effects
-    private lateinit var switchLiquidGlass: MaterialSwitch
-    private lateinit var glassChildrenContainer: LinearLayout
-    private lateinit var switchEdgeSheen: MaterialSwitch
-    private lateinit var switchAmbientTint: MaterialSwitch
-    private lateinit var switchMiniEq: MaterialSwitch
-    private lateinit var tintStrengthRow: LinearLayout
-    private lateinit var sliderTintStrength: Slider
-    private lateinit var valueTintStrength: TextView
-    private lateinit var sliderBlurRadius: Slider
-    private lateinit var valueBlurRadius: TextView
-    private lateinit var sliderClockDepth: Slider
-    private lateinit var valueClockDepth: TextView
-
-    // Card 3: AOD & Behavior
-    private lateinit var switchShowOnAod: MaterialSwitch
-    private lateinit var aodAlphaRow: LinearLayout
-    private lateinit var sliderAodAlpha: Slider
-    private lateinit var valueAodAlpha: TextView
-    private lateinit var switchAlwaysCollapse: MaterialSwitch
+    // Only bind values on creation/reset. Dependent rows never clear disabled preferences.
+    private val bindings = mutableListOf<(HyperPillConfig) -> Unit>()
+    private val dependencies = mutableListOf<(HyperPillConfig) -> Unit>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-
         prefsHandle = HyperPillPrefs.openAppPrefs(this)
         currentConfig = HyperPillPrefs.readFromSharedPreferences(prefsHandle.prefs)
-
+        isPreviewInAod = savedInstanceState?.getBoolean("previewAod") == true
         buildContentView()
         bindConfigToUi(currentConfig)
-        applyEdgeToEdgeInsets()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("previewAod", isPreviewInAod)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
@@ -102,9 +86,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        if (hasPendingPersist) {
-            flushPendingPersist()
-        }
+        if (hasPendingPersist) flushPendingPersist()
         previewView.pauseAnimations()
         super.onPause()
     }
@@ -114,670 +96,385 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun row() = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        isBaselineAligned = false
+    }
+
+    private fun label(value: String, size: Float, weight: Int, color: Int = ink, icon: SettingsIcon? = null) =
+        TextView(this).apply {
+            text = value
+            textSize = size
+            typeface = Typeface.create(Typeface.DEFAULT, weight, false)
+            setTextColor(color)
+            gravity = Gravity.CENTER_VERTICAL
+            if (icon != null) {
+                setCompoundDrawablesRelative(icon.drawable(dp(20), ink), null, null, null)
+                compoundDrawablePadding = dp(12)
+            }
+        }
+
+    private fun card(@StringRes title: Int = 0) = column().apply {
+        background = GradientDrawable().apply {
+            cornerRadius = dp(24).toFloat()
+            setColor(getColor(R.color.card))
+        }
+        layoutParams = LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) }
+        if (title != 0) {
+            setPadding(dp(18), dp(16), dp(18), dp(12))
+            addView(label(getString(title), 18f, 650).apply {
+                isAccessibilityHeading = true
+                setPadding(0, 0, 0, dp(10))
+            })
+        }
+    }
+
     private fun buildContentView() {
-        rootContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(COLOR_BG)
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-
-        // Fixed Top Section: Header + Status + Pinned Live Preview Card
-        previewContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16f), dp(10f), dp(16f), dp(8f))
-        }
-        previewContainer.addView(buildHeader())
+        rootContainer = column().apply { setBackgroundColor(getColor(R.color.page)) }
+        val content = column()
+        val config = resources.configuration
+        // Keep the preview pinned when there is room to operate the sliders below it.
+        val header = if (config.screenHeightDp >= 640 && config.fontScale <= 1.3f) rootContainer else content
+        header.addView(row().apply {
+            setPadding(dp(6), dp(16), 0, dp(14))
+            addView(label("HyperPill", 32f, 750).apply {
+                letterSpacing = -0.035f
+                isAccessibilityHeading = true
+            })
+            addView(label(version, 13f, 500, muted).apply {
+                contentDescription = "HyperPill $version (versionCode ${BuildConfig.VERSION_CODE})"
+            }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
+        })
         if (!prefsHandle.isWorldReadableActive) {
-            previewContainer.addView(buildWarningBanner())
+            header.addView(label(getString(R.string.module_inactive), 13f, 400, muted).apply {
+                setPadding(dp(6), 0, dp(6), dp(12))
+            })
         }
-        previewContainer.addView(buildPreviewCard())
-        rootContainer.addView(
-            previewContainer,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
-
-        // Scrollable 3 Settings Cards
-        val scrollView = NestedScrollView(this).apply {
-            isFillViewport = false
-            clipToPadding = false
-            setPadding(dp(16f), dp(6f), dp(16f), dp(16f))
-        }
-        val cardsColumn = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        cardsColumn.addView(buildSizePositionCard())
-        cardsColumn.addView(buildLiquidGlassCard())
-        cardsColumn.addView(buildAodBehaviorCard())
-        scrollView.addView(
-            cardsColumn,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-        rootContainer.addView(
-            scrollView,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        )
-
-        // Fixed Bottom Action Bar
+        header.addView(buildPreviewCard())
+        content.addView(sizeCard())
+        content.addView(effectsCard())
+        content.addView(languageCard())
+        content.addView(aboutCard())
+        rootContainer.addView(NestedScrollView(this).apply {
+            id = R.id.settings_scroll
+            addView(content)
+        }, LayoutParams(MATCH_PARENT, 0, 1f))
         bottomBar = buildBottomActionBar()
-        rootContainer.addView(
-            bottomBar,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-
+        rootContainer.addView(bottomBar)
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(dp(16) + bars.left, bars.top, dp(16) + bars.right, bars.bottom)
+            insets
+        }
         setContentView(rootContainer)
     }
 
-    private fun applyEdgeToEdgeInsets() {
-        val initialTop = previewContainer.paddingTop
-        val initialBottom = bottomBar.paddingBottom
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            previewContainer.setPadding(
-                dp(16f) + bars.left,
-                initialTop + bars.top,
-                dp(16f) + bars.right,
-                dp(8f)
-            )
-            bottomBar.setPadding(
-                dp(16f) + bars.left,
-                dp(10f),
-                dp(16f) + bars.right,
-                initialBottom + bars.bottom
-            )
-            insets
-        }
+    private fun checkedColors(on: Int, off: Int) = ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(on, off)
+    )
+
+    private fun chip(@StringRes title: Int) = Chip(this).apply {
+        setText(title)
+        textSize = 12f
+        isCheckedIconVisible = false
+        chipMinHeight = dp(32).toFloat()
+        shapeAppearanceModel = shapeAppearanceModel.withCornerSize(dp(16).toFloat())
+        chipStrokeWidth = 0f
+        chipBackgroundColor = checkedColors(accent, secondary)
+        setTextColor(checkedColors(onAccent, ink))
+        rippleColor = ColorStateList.valueOf(0x20808080)
+        setEnsureMinTouchTargetSize(true)
     }
 
-    private fun buildHeader(): View {
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(10f)
-            }
-        }
+    private fun previewModeTitle() = if (isPreviewInAod) R.string.preview_aod else R.string.preview_awake
 
-        val titleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleView = TextView(this).apply {
-            text = "HyperPill"
-            setTextColor(COLOR_TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 23f)
-            typeface = Typeface.create(Typeface.DEFAULT, 700, false)
-            letterSpacing = -0.02f
-        }
-        val versionBadge = TextView(this).apply {
-            text = "v3.1.0"
-            setTextColor(Color.parseColor("#9AC4FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
-            typeface = Typeface.create(Typeface.DEFAULT, 600, false)
-            setPadding(dp(7f), dp(2f), dp(7f), dp(2f))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10f).toFloat()
-                setColor(Color.argb(38, 91, 155, 255))
-                setStroke(dp(1f).coerceAtLeast(1), Color.argb(72, 91, 155, 255))
-            }
-        }
-        titleRow.addView(titleView)
-        titleRow.addView(
-            versionBadge,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = dp(8f)
-            }
-        )
-        header.addView(
-            titleRow,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-
-        // LSPosed Status Pill Badge
-        val isActive = prefsHandle.isWorldReadableActive
-        val dotColor = if (isActive) Color.parseColor("#34D399") else Color.parseColor("#F59E0B")
-        val statusText = if (isActive) "Hot-Reload sẵn sàng" else "Chưa bật LSPosed"
-        val statusPill = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(20f).toFloat()
-                setColor(
-                    if (isActive) Color.argb(32, 52, 211, 153)
-                    else Color.argb(38, 245, 158, 11)
-                )
-                setStroke(
-                    dp(1f).coerceAtLeast(1),
-                    if (isActive) Color.argb(80, 52, 211, 153)
-                    else Color.argb(88, 245, 158, 11)
-                )
-            }
-        }
-        val dot = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(dotColor)
-            }
-        }
-        val label = TextView(this).apply {
-            text = statusText
-            setTextColor(if (isActive) Color.parseColor("#A7F3D0") else Color.parseColor("#FDE68A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
-            typeface = Typeface.create(Typeface.DEFAULT, 600, false)
-        }
-        statusPill.addView(dot, LinearLayout.LayoutParams(dp(7f), dp(7f)).apply { marginEnd = dp(6f) })
-        statusPill.addView(label)
-        header.addView(statusPill)
-        return header
-    }
-
-    private fun buildWarningBanner(): View {
-        val banner = TextView(this).apply {
-            text = "Chưa kích hoạt trong LSPosed — cần bật module & khởi động lại SystemUI"
-            setTextColor(Color.parseColor("#FDE68A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f)
-            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(14f).toFloat()
-                setColor(Color.argb(38, 245, 158, 11))
-                setStroke(dp(1f).coerceAtLeast(1), Color.argb(90, 245, 158, 11))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(10f)
-            }
-        }
-        return banner
-    }
-
-    private fun buildPreviewCard(): View {
-        val card = createGlassCard(bottomMarginDp = 2f)
-        val inner = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12f), dp(12f), dp(12f), dp(10f))
-        }
-
-        previewView = PillPreviewView(this)
-        inner.addView(
-            previewView,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(186f)
-            )
-        )
-
-        val chipRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+    private fun buildPreviewCard() = card().apply {
+        setPadding(dp(10), dp(10), dp(10), dp(2))
+        previewView = PillPreviewView(this@MainActivity)
+        addView(previewView, LayoutParams(MATCH_PARENT, dp(186)))
+        addView(row().apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(8f)
+            if (resources.configuration.screenWidthDp / resources.configuration.fontScale >= 360f) {
+                addView(label(getString(R.string.live_preview), 12f, 500, muted).apply {
+                    setPadding(dp(6), 0, 0, 0)
+                }, LayoutParams(0, WRAP_CONTENT, 1f))
             }
-        }
-
-        val hintLabel = TextView(this).apply {
-            text = "Live Preview"
-            setTextColor(COLOR_TEXT_SECONDARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f)
-            typeface = Typeface.create(Typeface.DEFAULT, 500, false)
-        }
-        chipRow.addView(hintLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        chipModeToggle = Chip(this).apply {
-            text = "Màn sáng"
-            isCheckable = true
-            isChecked = false
-            isChipIconVisible = false
-            setEnsureMinTouchTargetSize(false)
-            chipMinHeight = dp(30f).toFloat()
-            shapeAppearanceModel = shapeAppearanceModel.withCornerSize(dp(15f).toFloat())
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f)
-            setTextColor(Color.parseColor("#E6EEFF"))
-            chipBackgroundColor = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(Color.argb(66, 142, 123, 255), Color.argb(46, 255, 255, 255))
-            )
-            chipStrokeWidth = dp(1f).toFloat()
-            chipStrokeColor = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(Color.argb(140, 142, 123, 255), Color.argb(42, 255, 255, 255))
-            )
-            setOnCheckedChangeListener { _, checked ->
-                isPreviewInAod = checked
-                text = if (checked) "Full AOD" else "Màn sáng"
-                previewView.applyPreviewState(currentConfig, isPreviewInAod)
-            }
-        }
-        chipRow.addView(
-            chipModeToggle,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(8f)
-            }
-        )
-
-        chipTestSheen = Chip(this).apply {
-            text = "Test Sheen"
-            isCheckable = false
-            setEnsureMinTouchTargetSize(false)
-            chipMinHeight = dp(30f).toFloat()
-            shapeAppearanceModel = shapeAppearanceModel.withCornerSize(dp(15f).toFloat())
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f)
-            setTextColor(Color.parseColor("#CFE2FF"))
-            chipBackgroundColor = ColorStateList.valueOf(Color.argb(48, 91, 155, 255))
-            chipStrokeWidth = dp(1f).toFloat()
-            chipStrokeColor = ColorStateList.valueOf(Color.argb(112, 91, 155, 255))
-            setOnClickListener {
-                val triggered = previewView.triggerSheenPreview()
-                if (!triggered) {
-                    val reason = if (isPreviewInAod) {
-                        "Đang ở chế độ Full AOD — chuyển về Màn sáng để xem vệt sáng"
-                    } else {
-                        "Hãy bật Liquid Glass & Vệt sáng viền kính để thử hiệu ứng"
+            addView(chip(previewModeTitle()).apply {
+                isCheckable = true
+                isChecked = isPreviewInAod
+                setOnCheckedChangeListener { _, checked ->
+                    isPreviewInAod = checked
+                    setText(previewModeTitle())
+                    previewView.applyPreviewState(currentConfig, checked)
+                }
+            })
+            addView(chip(R.string.test_sheen).apply {
+                isCheckable = false
+                setOnClickListener {
+                    if (!previewView.triggerSheenPreview()) {
+                        showSnackbar(if (isPreviewInAod) R.string.sheen_needs_awake
+                            else R.string.sheen_needs_effects)
                     }
-                    showSnackbar(reason)
                 }
-            }
-        }
-        chipRow.addView(chipTestSheen)
-
-        inner.addView(chipRow)
-        card.addView(inner)
-        return card
+            }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
+        })
     }
 
-    private fun buildSizePositionCard(): View {
-        val card = createGlassCard()
-        val body = createCardBody("Kích thước & Vị trí")
-
-        val hRow = createSliderRow(
-            title = "Chiều cao viên thuốc",
-            subtitle = null,
-            from = HyperPillConfig.MIN_PILL_HEIGHT_DP.toFloat(),
-            to = HyperPillConfig.MAX_PILL_HEIGHT_DP.toFloat(),
-            initial = currentConfig.pillHeightDp.toFloat(),
-            valueFormatter = { "${it.roundToInt()} dp" }
-        ) { value ->
-            updateConfig(currentConfig.copy(pillHeightDp = value.roundToInt()), immediate = false)
+    private fun sizeCard() = card(R.string.section_size).apply {
+        with(HyperPillConfig) {
+            slider(R.string.pill_height, SettingsIcon.HEIGHT, MIN_PILL_HEIGHT_DP, MAX_PILL_HEIGHT_DP,
+                { pillHeightDp }, { "$it dp" }) { copy(pillHeightDp = it) }
+            slider(R.string.pill_max_width, SettingsIcon.WIDTH, MIN_PILL_MAX_WIDTH_DP, MAX_PILL_MAX_WIDTH_DP,
+                { pillMaxWidthDp }, { "$it dp" }) { copy(pillMaxWidthDp = it) }
+            slider(R.string.pill_lift, SettingsIcon.LIFT, MIN_VERTICAL_LIFT_PX, MAX_VERTICAL_LIFT_PX,
+                { verticalLiftPx }, { "+$it px" }) { copy(verticalLiftPx = it) }
         }
-        sliderHeight = hRow.slider
-        valueHeight = hRow.valueText
-        body.addView(hRow.container)
-        body.addView(createDivider())
-
-        val wRow = createSliderRow(
-            title = "Bề rộng tối đa",
-            subtitle = "Chiều rộng tối thiểu tự động: ${currentConfig.pillMinWidthDp} dp",
-            from = HyperPillConfig.MIN_PILL_MAX_WIDTH_DP.toFloat(),
-            to = HyperPillConfig.MAX_PILL_MAX_WIDTH_DP.toFloat(),
-            initial = currentConfig.pillMaxWidthDp.toFloat(),
-            valueFormatter = { "${it.roundToInt()} dp" }
-        ) { value ->
-            val updated = currentConfig.copy(pillMaxWidthDp = value.roundToInt())
-            subtitleMaxWidth.text = "Chiều rộng tối thiểu tự động: ${updated.pillMinWidthDp} dp"
-            updateConfig(updated, immediate = false)
-        }
-        sliderMaxWidth = wRow.slider
-        valueMaxWidth = wRow.valueText
-        subtitleMaxWidth = wRow.subtitleText!!
-        body.addView(wRow.container)
-        body.addView(createDivider())
-
-        val liftRow = createSliderRow(
-            title = "Nâng viên thuốc lên",
-            subtitle = "Dịch viên thuốc lên trên tính từ vị trí chuẩn của máy",
-            from = HyperPillConfig.MIN_VERTICAL_LIFT_PX.toFloat(),
-            to = HyperPillConfig.MAX_VERTICAL_LIFT_PX.toFloat(),
-            initial = currentConfig.verticalLiftPx.toFloat(),
-            valueFormatter = { "+${it.roundToInt()} px" }
-        ) { value ->
-            updateConfig(currentConfig.copy(verticalLiftPx = value.roundToInt()), immediate = false)
-        }
-        sliderVerticalLift = liftRow.slider
-        valueVerticalLift = liftRow.valueText
-        body.addView(liftRow.container)
-
-        val safeNote = TextView(this).apply {
-            text = "Vị trí tự động theo máy: luôn chừa vùng cảm biến vân tay và dòng báo sạc."
-            setTextColor(Color.parseColor("#8FB8FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f)
-            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12f).toFloat()
-                setColor(Color.argb(26, 91, 155, 255))
-                setStroke(dp(1f).coerceAtLeast(1), Color.argb(56, 91, 155, 255))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(8f)
-            }
-        }
-        body.addView(safeNote)
-
-        card.addView(body)
-        return card
+        addView(label(getString(R.string.fod_note), 13f, 400, muted).apply {
+            setPadding(dp(32), 0, 0, dp(4))
+        })
     }
 
-    private fun buildLiquidGlassCard(): View {
-        val card = createGlassCard()
-        val body = createCardBody("Liquid Glass & Hiệu ứng")
-
-        val masterRow = createSwitchRow(
-            title = "Hiệu ứng Liquid Glass",
-            subtitle = "Công tắc tổng cho độ bóng, vệt sáng, ánh màu và sóng nhạc",
-            checked = currentConfig.liquidGlassEnabled
-        ) { checked ->
-            val next = currentConfig.copy(liquidGlassEnabled = checked)
-            updateDependencyStates(next)
-            updateConfig(next, immediate = true)
+    private fun effectsCard() = card(R.string.section_effects).apply {
+        val glassOn: HyperPillConfig.() -> Boolean = { liquidGlassEnabled }
+        toggle(R.string.glass_effects, SettingsIcon.LAYERS, glassOn) { copy(liquidGlassEnabled = it) }
+        toggle(R.string.liquid_glass, SettingsIcon.GLASS, { liquidGlass }, glassOn) { copy(liquidGlass = it) }
+        toggle(R.string.edge_sheen, SettingsIcon.SHEEN, { edgeSheenEnabled }, glassOn) { copy(edgeSheenEnabled = it) }
+        toggle(R.string.ambient_tint, SettingsIcon.TINT, { ambientTintEnabled }, glassOn) { copy(ambientTintEnabled = it) }
+        with(HyperPillConfig) {
+            slider(R.string.tint_strength, SettingsIcon.STRENGTH,
+                MIN_AMBIENT_TINT_STRENGTH_PERCENT, MAX_AMBIENT_TINT_STRENGTH_PERCENT,
+                { ambientTintStrengthPercent }, { "$it%" }, { liquidGlassEnabled && ambientTintEnabled }
+            ) { copy(ambientTintStrengthPercent = it) }
+            toggle(R.string.equalizer, SettingsIcon.EQ, { miniEqualizerEnabled }, glassOn) { copy(miniEqualizerEnabled = it) }
+            slider(R.string.background_blur, SettingsIcon.BLUR, MIN_BACKGROUND_BLUR_RADIUS_PX, MAX_BACKGROUND_BLUR_RADIUS_PX,
+                { backgroundBlurRadiusPx }, { if (it == 0) getString(R.string.off) else "$it px" }) { copy(backgroundBlurRadiusPx = it) }
+            slider(R.string.clock_opacity, SettingsIcon.CLOCK, MIN_CLOCK_DEPTH_ALPHA_PERCENT, MAX_CLOCK_DEPTH_ALPHA_PERCENT,
+                { clockDepthAlphaPercent }, { "$it%" }) { copy(clockDepthAlphaPercent = it) }
+            toggle(R.string.show_on_aod, SettingsIcon.AOD, { showOnFullAod }) { copy(showOnFullAod = it) }
+            slider(R.string.aod_brightness, SettingsIcon.SUN, MIN_AOD_ALPHA_PERCENT, MAX_AOD_ALPHA_PERCENT,
+                { aodAlphaPercent }, { "$it%" }, { showOnFullAod }) { copy(aodAlphaPercent = it) }
         }
-        switchLiquidGlass = masterRow.toggle
-        body.addView(masterRow.container)
-
-        glassChildrenContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        toggle(R.string.immersive_media, SettingsIcon.EXPAND, { immersiveMediaEnabled }) {
+            copy(immersiveMediaEnabled = it)
         }
-
-        val sheenRow = createSwitchRow(
-            title = "Vệt sáng viền kính",
-            subtitle = "Chạy 1 nhịp phản quang khi mở khóa hoặc chuyển thẻ",
-            checked = currentConfig.edgeSheenEnabled
-        ) { checked ->
-            updateConfig(currentConfig.copy(edgeSheenEnabled = checked), immediate = true)
+        toggle(R.string.collapse_on_lock, SettingsIcon.LOCK, { alwaysCollapseOnLock }) {
+            copy(alwaysCollapseOnLock = it)
         }
-        switchEdgeSheen = sheenRow.toggle
-        glassChildrenContainer.addView(createDivider())
-        glassChildrenContainer.addView(sheenRow.container)
+    }
 
-        val tintRow = createSwitchRow(
-            title = "Ánh màu theo ảnh bìa / app",
-            subtitle = "Tự lấy màu chủ đạo dịu nhẹ theo nội dung đang phát",
-            checked = currentConfig.ambientTintEnabled
-        ) { checked ->
-            val next = currentConfig.copy(ambientTintEnabled = checked)
-            updateDependencyStates(next)
-            updateConfig(next, immediate = true)
-        }
-        switchAmbientTint = tintRow.toggle
-        glassChildrenContainer.addView(createDivider())
-        glassChildrenContainer.addView(tintRow.container)
+    private fun aboutCard() = card(R.string.section_about).apply {
+        addView(label(getString(R.string.author), 15f, 500, ink, SettingsIcon.AUTHOR).apply {
+            minimumHeight = dp(42)
+        })
+        link(R.string.github, "github.com/KreneNov/HyperPill", SettingsIcon.GITHUB)
+        link(R.string.telegram, "t.me/hyperpillkrene", SettingsIcon.TELEGRAM)
+        addView(label(getString(R.string.version, version), 14f, 400, muted, SettingsIcon.INFO).apply {
+            minimumHeight = dp(42)
+        })
+    }
 
-        val eqRow = createSwitchRow(
-            title = "Sóng nhạc Mini Equalizer",
-            subtitle = "3 cột sóng nhịp theo nhạc khi màn hình sáng",
-            checked = currentConfig.miniEqualizerEnabled
-        ) { checked ->
-            updateConfig(currentConfig.copy(miniEqualizerEnabled = checked), immediate = true)
-        }
-        switchMiniEq = eqRow.toggle
-        glassChildrenContainer.addView(createDivider())
-        glassChildrenContainer.addView(eqRow.container)
-
-        val tintStrengthRowSpec = createSliderRow(
-            title = "Cường độ ánh màu",
-            subtitle = null,
-            from = HyperPillConfig.MIN_AMBIENT_TINT_STRENGTH_PERCENT.toFloat(),
-            to = HyperPillConfig.MAX_AMBIENT_TINT_STRENGTH_PERCENT.toFloat(),
-            initial = currentConfig.ambientTintStrengthPercent.toFloat(),
-            valueFormatter = { "${it.roundToInt()}%" }
-        ) { value ->
-            updateConfig(
-                currentConfig.copy(ambientTintStrengthPercent = value.roundToInt()),
-                immediate = false
+    private fun LinearLayout.link(@StringRes title: Int, address: String, icon: SettingsIcon) {
+        addView(row().apply {
+            minimumHeight = dp(54)
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x20808080), null,
+                GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Color.WHITE) }
             )
-        }
-        tintStrengthRow = tintStrengthRowSpec.container
-        sliderTintStrength = tintStrengthRowSpec.slider
-        valueTintStrength = tintStrengthRowSpec.valueText
-        glassChildrenContainer.addView(createDivider())
-        glassChildrenContainer.addView(tintStrengthRow)
-
-        body.addView(glassChildrenContainer)
-        body.addView(createDivider())
-
-        val blurRow = createSliderRow(
-            title = "Độ mờ kính nền (Blur)",
-            subtitle = "Đặt 0 px để tắt hẳn MIUI background blur (tối đa 84 px, mặc định 64 px giữ mượt 120Hz)",
-            from = HyperPillConfig.MIN_BACKGROUND_BLUR_RADIUS_PX.toFloat(),
-            to = HyperPillConfig.MAX_BACKGROUND_BLUR_RADIUS_PX.toFloat(),
-            initial = currentConfig.backgroundBlurRadiusPx.toFloat(),
-            valueFormatter = { v -> if (v.roundToInt() == 0) "Tắt" else "${v.roundToInt()} px" }
-        ) { value ->
-            updateConfig(currentConfig.copy(backgroundBlurRadiusPx = value.roundToInt()), immediate = false)
-        }
-        sliderBlurRadius = blurRow.slider
-        valueBlurRadius = blurRow.valueText
-        body.addView(blurRow.container)
-        body.addView(createDivider())
-
-        val clockRow = createSliderRow(
-            title = "Độ mờ đồng hồ khi bung thông báo",
-            subtitle = "Mặc định 100% giữ đồng hồ rõ nét phía trên Stack; kéo giảm để làm mờ",
-            from = HyperPillConfig.MIN_CLOCK_DEPTH_ALPHA_PERCENT.toFloat(),
-            to = HyperPillConfig.MAX_CLOCK_DEPTH_ALPHA_PERCENT.toFloat(),
-            initial = currentConfig.clockDepthAlphaPercent.toFloat(),
-            valueFormatter = { v ->
-                val p = v.roundToInt()
-                if (p >= 100) "100% (Giữ nguyên)" else "$p%"
-            }
-        ) { value ->
-            updateConfig(currentConfig.copy(clockDepthAlphaPercent = value.roundToInt()), immediate = false)
-        }
-        sliderClockDepth = clockRow.slider
-        valueClockDepth = clockRow.valueText
-        body.addView(clockRow.container)
-
-        card.addView(body)
-        return card
-    }
-
-    private fun buildAodBehaviorCard(): View {
-        val card = createGlassCard(bottomMarginDp = 6f)
-        val body = createCardBody("Chế độ AOD & Hành vi")
-
-        val aodSwitchRow = createSwitchRow(
-            title = "Hiển thị trên Full-Screen AOD",
-            subtitle = "Tắt sẽ ẩn viên thuốc khi vào màn hình luôn bật",
-            checked = currentConfig.showOnFullAod
-        ) { checked ->
-            val next = currentConfig.copy(showOnFullAod = checked)
-            updateDependencyStates(next)
-            updateConfig(next, immediate = true)
-        }
-        switchShowOnAod = aodSwitchRow.toggle
-        body.addView(aodSwitchRow.container)
-        body.addView(createDivider())
-
-        val aodAlphaRowSpec = createSliderRow(
-            title = "Độ sáng trên AOD",
-            subtitle = null,
-            from = HyperPillConfig.MIN_AOD_ALPHA_PERCENT.toFloat(),
-            to = HyperPillConfig.MAX_AOD_ALPHA_PERCENT.toFloat(),
-            initial = currentConfig.aodAlphaPercent.toFloat(),
-            valueFormatter = { "${it.roundToInt()}%" }
-        ) { value ->
-            updateConfig(currentConfig.copy(aodAlphaPercent = value.roundToInt()), immediate = false)
-        }
-        aodAlphaRow = aodAlphaRowSpec.container
-        sliderAodAlpha = aodAlphaRowSpec.slider
-        valueAodAlpha = aodAlphaRowSpec.valueText
-        body.addView(aodAlphaRow)
-        body.addView(createDivider())
-
-        val collapseRow = createSwitchRow(
-            title = "Luôn thu về viên thuốc khi khóa máy",
-            subtitle = "Tắt: giữ nguyên Pill hoặc Stack theo trạng thái gần nhất",
-            checked = currentConfig.alwaysCollapseOnLock
-        ) { checked ->
-            updateConfig(currentConfig.copy(alwaysCollapseOnLock = checked), immediate = true)
-        }
-        switchAlwaysCollapse = collapseRow.toggle
-        body.addView(collapseRow.container)
-
-        card.addView(body)
-        return card
-    }
-
-    private fun buildBottomActionBar(): LinearLayout {
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16f), dp(10f), dp(16f), dp(12f))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EB0E1118"))
-                setStroke(dp(1f).coerceAtLeast(1), Color.argb(20, 255, 255, 255))
-            }
-        }
-
-        val resetBtn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "Đặt lại mặc định"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f)
-            setTextColor(Color.parseColor("#D5DCEB"))
-            strokeColor = ColorStateList.valueOf(Color.argb(56, 255, 255, 255))
-            strokeWidth = dp(1f).coerceAtLeast(1)
-            cornerRadius = dp(16f)
-            minimumHeight = dp(48f)
-            setOnClickListener { confirmResetDefaults() }
-        }
-        bar.addView(
-            resetBtn,
-            LinearLayout.LayoutParams(0, dp(48f), 1f).apply {
-                marginEnd = dp(10f)
-            }
-        )
-
-        val syncBtn = MaterialButton(this).apply {
-            text = "Đồng bộ ngay"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f)
-            typeface = Typeface.create(Typeface.DEFAULT, 600, false)
-            setTextColor(Color.parseColor("#071326"))
-            backgroundTintList = ColorStateList.valueOf(COLOR_ACCENT_BLUE)
-            cornerRadius = dp(16f)
-            minimumHeight = dp(48f)
+            addView(ImageView(context).apply { setImageDrawable(icon.drawable(dp(20), ink)) }, LayoutParams(dp(20), dp(20)))
+            addView(column().apply {
+                addView(label(getString(title), 15f, 500))
+                addView(label(address, 13f, 400, muted))
+            }, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(12); marginEnd = dp(8) })
+            addView(ImageView(context).apply {
+                setImageDrawable(SettingsIcon.CHEVRON.drawable(dp(16), muted))
+            }, LayoutParams(dp(16), dp(16)))
             setOnClickListener {
-                flushPendingPersist(forceBroadcast = true)
-                if (!isPreviewInAod && currentConfig.effectiveEdgeSheenEnabled) {
-                    previewView.triggerSheenPreview()
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://$address")))
+                } catch (_: Exception) {
+                    showSnackbar(R.string.link_failed)
                 }
-                showSnackbar(
-                    if (prefsHandle.isWorldReadableActive) "Đã gửi cấu hình sang SystemUI"
-                    else "Đã lưu cục bộ — cần bật module trong LSPosed để áp dụng"
-                )
+            }
+        })
+    }
+
+    private fun languageCard() = card(R.string.section_language).apply {
+        // Android owns the live value: it can also be changed from the system settings.
+        val current = AppLanguage.fromTags(AppCompatDelegate.getApplicationLocales().toLanguageTags())
+        val prefs = prefsHandle.prefs
+        if (prefs.getString(HyperPillPrefs.KEY_APP_LANGUAGE, null) != current.prefValue) saveLanguage(current)
+        addView(ChipGroup(context).apply {
+            isSingleSelection = true
+            isSelectionRequired = true
+            chipSpacingHorizontal = dp(8)
+            for (language in AppLanguage.entries) {
+                addView(chip(when (language) {
+                    AppLanguage.SYSTEM -> R.string.language_system
+                    AppLanguage.VIETNAMESE -> R.string.language_vi
+                    AppLanguage.ENGLISH -> R.string.language_en
+                }).apply {
+                    isCheckable = true
+                    isSaveEnabled = false
+                    isChecked = language == current
+                    setOnCheckedChangeListener { _, checked -> if (checked) applyLanguage(language) }
+                })
+            }
+        })
+    }
+
+    private fun saveLanguage(language: AppLanguage) {
+        prefsHandle.prefs.edit().putString(HyperPillPrefs.KEY_APP_LANGUAGE, language.prefValue).apply()
+    }
+
+    /** Android restarts the activity right away, so a slider value still being debounced is saved first. */
+    private fun applyLanguage(language: AppLanguage) {
+        flushPendingPersist()
+        saveLanguage(language)
+        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(language.languageTags))
+    }
+
+    private fun bindEnabled(container: View, control: View, enabled: (HyperPillConfig.() -> Boolean)?) {
+        if (enabled == null) return
+        dependencies += { config ->
+            val active = config.enabled()
+            control.isEnabled = active
+            container.isEnabled = active
+            container.alpha = if (active) 1f else 0.44f
+        }
+    }
+
+    private fun LinearLayout.toggle(
+        @StringRes titleRes: Int, icon: SettingsIcon, read: HyperPillConfig.() -> Boolean,
+        enabled: (HyperPillConfig.() -> Boolean)? = null, change: HyperPillConfig.(Boolean) -> HyperPillConfig
+    ) {
+        val title = getString(titleRes)
+        val line = row().apply { minimumHeight = dp(52) }
+        val control = MaterialSwitch(this@MainActivity).apply {
+            contentDescription = title
+            thumbTintList = checkedColors(onAccent, muted)
+            trackTintList = checkedColors(accent, secondary)
+            trackDecorationTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+            setOnCheckedChangeListener { _, checked ->
+                if (!isBindingUi) updateConfig(currentConfig.change(checked), immediate = true)
             }
         }
-        bar.addView(
-            syncBtn,
-            LinearLayout.LayoutParams(0, dp(48f), 1f)
-        )
-        return bar
+        line.addView(label(title, 15f, 500, ink, icon), LayoutParams(0, WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(10)
+        })
+        line.addView(control)
+        line.setOnClickListener { if (control.isEnabled) control.toggle() }
+        addView(line)
+        bindings += { control.isChecked = it.read() }
+        bindEnabled(line, control, enabled)
+    }
+
+    private fun LinearLayout.slider(
+        @StringRes titleRes: Int, icon: SettingsIcon, low: Int, high: Int, read: HyperPillConfig.() -> Int,
+        format: (Int) -> String, enabled: (HyperPillConfig.() -> Boolean)? = null,
+        change: HyperPillConfig.(Int) -> HyperPillConfig
+    ) {
+        val title = getString(titleRes)
+        val block = column().apply { setPadding(0, dp(6), 0, 0) }
+        val valueLabel = label("", 13f, 500, muted).apply { fontFeatureSettings = "tnum" }
+        block.addView(row().apply {
+            addView(label(title, 15f, 500, ink, icon), LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            })
+            addView(valueLabel)
+        })
+        val control = Slider(this@MainActivity).apply {
+            contentDescription = title
+            valueFrom = low.toFloat()
+            valueTo = high.toFloat()
+            stepSize = 1f
+            isTickVisible = false
+            labelBehavior = LabelFormatter.LABEL_GONE
+            trackHeight = dp(5)
+            thumbWidth = dp(16)
+            thumbHeight = dp(16)
+            thumbTrackGapSize = 0
+            trackStopIndicatorSize = 0
+            thumbTintList = ColorStateList.valueOf(accent)
+            trackActiveTintList = ColorStateList.valueOf(accent)
+            trackInactiveTintList = ColorStateList.valueOf(getColor(R.color.track))
+            haloTintList = ColorStateList.valueOf((accent and 0xffffff) or 0x20000000)
+            addOnChangeListener { _, rawValue, fromUser ->
+                if (fromUser && !isBindingUi) {
+                    val next = rawValue.roundToInt()
+                    valueLabel.text = format(next)
+                    updateConfig(currentConfig.change(next), immediate = false)
+                }
+            }
+        }
+        block.addView(control, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { marginStart = dp(16) })
+        addView(block)
+        bindings += { config ->
+            val value = config.read()
+            control.value = value.toFloat()
+            valueLabel.text = format(value)
+        }
+        bindEnabled(block, control, enabled)
+    }
+
+    private fun action(@StringRes title: Int, primary: Boolean, click: () -> Unit) = MaterialButton(this).apply {
+        setText(title)
+        textSize = 15f
+        isAllCaps = false
+        typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+        backgroundTintList = ColorStateList.valueOf(if (primary) accent else secondary)
+        setTextColor(if (primary) onAccent else ink)
+        rippleColor = ColorStateList.valueOf(0x30808080)
+        cornerRadius = dp(20)
+        minimumHeight = dp(52)
+        insetTop = 0
+        insetBottom = 0
+        setPadding(dp(8), dp(10), dp(8), dp(10))
+        setOnClickListener { click() }
+    }
+
+    private fun buildBottomActionBar() = row().apply {
+        setPadding(0, dp(10), 0, dp(12))
+        addView(action(R.string.reset, false, ::confirmResetDefaults), LayoutParams(0, WRAP_CONTENT, 0.4f).apply {
+            marginEnd = dp(12)
+        })
+        addView(action(R.string.sync_now, true) {
+            if (flushPendingPersist(forceBroadcast = true)) {
+                if (!isPreviewInAod && currentConfig.effectiveEdgeSheenEnabled) previewView.triggerSheenPreview()
+                showSnackbar(if (prefsHandle.isWorldReadableActive) R.string.sync_sent
+                    else R.string.sync_local)
+            }
+        }, LayoutParams(0, WRAP_CONTENT, 0.6f))
     }
 
     private fun confirmResetDefaults() {
         MaterialAlertDialogBuilder(this)
-            .setTitle("Đặt lại mặc định?")
-            .setMessage("Toàn bộ kích thước, hiệu ứng Liquid Glass và thiết lập AOD sẽ trở về mặc định của bản v3.1.0.")
-            .setNegativeButton("Hủy", null)
-            .setPositiveButton("Đặt lại") { _, _ ->
-                currentConfig = HyperPillConfig.DEFAULT
-                bindConfigToUi(currentConfig)
-                flushPendingPersist(forceBroadcast = true)
-                showSnackbar("Đã khôi phục mặc định")
+            .setTitle(R.string.reset_title)
+            .setMessage(getString(R.string.reset_message, version))
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.reset) { _, _ ->
+                bindConfigToUi(HyperPillConfig.DEFAULT)
+                if (flushPendingPersist(forceBroadcast = true)) showSnackbar(R.string.reset_done)
             }
             .show()
     }
 
     private fun bindConfigToUi(config: HyperPillConfig) {
-        val safe = config.sanitized()
-        currentConfig = safe
+        currentConfig = config.sanitized()
         isBindingUi = true
         try {
-            sliderHeight.value = safe.pillHeightDp.toFloat()
-            valueHeight.text = "${safe.pillHeightDp} dp"
-
-            sliderMaxWidth.value = safe.pillMaxWidthDp.toFloat()
-            valueMaxWidth.text = "${safe.pillMaxWidthDp} dp"
-            subtitleMaxWidth.text = "Chiều rộng tối thiểu tự động: ${safe.pillMinWidthDp} dp"
-
-            sliderVerticalLift.value = safe.verticalLiftPx.toFloat()
-            valueVerticalLift.text = "+${safe.verticalLiftPx} px"
-
-            switchLiquidGlass.isChecked = safe.liquidGlassEnabled
-            switchEdgeSheen.isChecked = safe.edgeSheenEnabled
-            switchAmbientTint.isChecked = safe.ambientTintEnabled
-            switchMiniEq.isChecked = safe.miniEqualizerEnabled
-
-            sliderTintStrength.value = safe.ambientTintStrengthPercent.toFloat()
-            valueTintStrength.text = "${safe.ambientTintStrengthPercent}%"
-
-            sliderBlurRadius.value = safe.backgroundBlurRadiusPx.toFloat()
-            valueBlurRadius.text = if (safe.backgroundBlurRadiusPx == 0) "Tắt" else "${safe.backgroundBlurRadiusPx} px"
-
-            sliderClockDepth.value = safe.clockDepthAlphaPercent.toFloat()
-            valueClockDepth.text = if (safe.clockDepthAlphaPercent >= 100) {
-                "100% (Giữ nguyên)"
-            } else {
-                "${safe.clockDepthAlphaPercent}%"
-            }
-
-            switchShowOnAod.isChecked = safe.showOnFullAod
-            sliderAodAlpha.value = safe.aodAlphaPercent.toFloat()
-            valueAodAlpha.text = "${safe.aodAlphaPercent}%"
-            switchAlwaysCollapse.isChecked = safe.alwaysCollapseOnLock
-
-            updateDependencyStates(safe)
-            previewView.applyPreviewState(safe, isPreviewInAod)
+            bindings.forEach { it(currentConfig) }
+            dependencies.forEach { it(currentConfig) }
+            previewView.applyPreviewState(currentConfig, isPreviewInAod)
         } finally {
             isBindingUi = false
         }
     }
 
-    private fun updateDependencyStates(config: HyperPillConfig) {
-        val glassOn = config.liquidGlassEnabled
-        switchEdgeSheen.isEnabled = glassOn
-        switchAmbientTint.isEnabled = glassOn
-        switchMiniEq.isEnabled = glassOn
-        glassChildrenContainer.alpha = if (glassOn) 1f else 0.44f
-
-        val tintActive = glassOn && config.ambientTintEnabled
-        sliderTintStrength.isEnabled = tintActive
-        tintStrengthRow.alpha = if (tintActive) 1f else 0.44f
-
-        val aodOn = config.showOnFullAod
-        sliderAodAlpha.isEnabled = aodOn
-        aodAlphaRow.alpha = if (aodOn) 1f else 0.44f
-    }
-
     private fun updateConfig(next: HyperPillConfig, immediate: Boolean) {
-        if (isBindingUi) return
         currentConfig = next.sanitized()
+        if (immediate) dependencies.forEach { it(currentConfig) }
         previewView.applyPreviewState(currentConfig, isPreviewInAod)
         hasPendingPersist = true
         if (immediate) {
@@ -788,261 +485,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun flushPendingPersist(forceBroadcast: Boolean = false) {
+    private fun flushPendingPersist(forceBroadcast: Boolean = false): Boolean {
         mainHandler.removeCallbacks(debouncedPersistRunnable)
-        if (hasPendingPersist || forceBroadcast) {
-            persistAndBroadcast(showErrors = forceBroadcast)
-        }
+        if (!hasPendingPersist && !forceBroadcast) return true
+        return persistAndBroadcast(showErrors = forceBroadcast)
     }
 
-    private fun persistAndBroadcast(showErrors: Boolean) {
+    private fun persistAndBroadcast(showErrors: Boolean): Boolean {
         hasPendingPersist = false
         val updatedAtMs = System.currentTimeMillis()
-        runCatching {
+        return runCatching {
             HyperPillPrefs.writeToSharedPreferences(prefsHandle.prefs, currentConfig, updatedAtMs)
             HyperPillPrefs.broadcastConfigChanged(this, currentConfig, updatedAtMs)
         }.onFailure {
-            if (showErrors) {
-                showSnackbar("Không thể lưu cấu hình: ${it.message}")
-            }
-        }
+            if (showErrors) showSnackbar(getString(R.string.save_failed, it.message.orEmpty()))
+        }.isSuccess
     }
+
+    private fun showSnackbar(@StringRes message: Int) = showSnackbar(getString(message))
 
     private fun showSnackbar(message: String) {
         Snackbar.make(rootContainer, message, Snackbar.LENGTH_SHORT)
             .setAnchorView(bottomBar)
-            .setBackgroundTint(Color.parseColor("#23293A"))
-            .setTextColor(COLOR_TEXT_PRIMARY)
+            .setBackgroundTint(accent)
+            .setTextColor(onAccent)
             .show()
-    }
-
-    // --- Reusable dark glass UI builders ---
-    private fun createGlassCard(bottomMarginDp: Float = 12f): MaterialCardView {
-        return MaterialCardView(this).apply {
-            radius = dp(20f).toFloat()
-            cardElevation = 0f
-            setCardBackgroundColor(COLOR_CARD_BG)
-            strokeWidth = dp(1f).coerceAtLeast(1)
-            strokeColor = COLOR_CARD_BORDER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(bottomMarginDp)
-            }
-        }
-    }
-
-    private fun createCardBody(sectionTitle: String): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
-            addView(
-                TextView(this@MainActivity).apply {
-                    text = sectionTitle
-                    setTextColor(Color.parseColor("#9AC4FF"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f)
-                    typeface = Typeface.create(Typeface.DEFAULT, 700, false)
-                    letterSpacing = 0.04f
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        bottomMargin = dp(6f)
-                    }
-                }
-            )
-        }
-    }
-
-    private fun createDivider(): View {
-        return View(this).apply {
-            setBackgroundColor(Color.argb(18, 255, 255, 255))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(1f).coerceAtLeast(1)
-            ).apply {
-                topMargin = dp(6f)
-                bottomMargin = dp(6f)
-            }
-        }
-    }
-
-    private class SliderRow(
-        val container: LinearLayout,
-        val slider: Slider,
-        val valueText: TextView,
-        val subtitleText: TextView?
-    )
-
-    private fun createSliderRow(
-        title: String,
-        subtitle: String?,
-        from: Float,
-        to: Float,
-        initial: Float,
-        valueFormatter: (Float) -> String,
-        onChanged: (Float) -> Unit
-    ): SliderRow {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(2f), 0, dp(2f))
-        }
-        val topLine = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleView = TextView(this).apply {
-            text = title
-            setTextColor(COLOR_TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
-            typeface = Typeface.create(Typeface.DEFAULT, 500, false)
-        }
-        val valueText = TextView(this).apply {
-            text = valueFormatter(initial)
-            setTextColor(Color.parseColor("#BFD7FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f)
-            typeface = Typeface.create(Typeface.DEFAULT, 600, false)
-            fontFeatureSettings = "tnum"
-            setPadding(dp(8f), dp(2f), dp(8f), dp(2f))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10f).toFloat()
-                setColor(Color.argb(30, 91, 155, 255))
-            }
-        }
-        topLine.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        topLine.addView(valueText)
-        container.addView(topLine)
-
-        val subtitleView = subtitle?.let { sub ->
-            TextView(this).apply {
-                text = sub
-                setTextColor(COLOR_TEXT_SECONDARY)
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(2f)
-                }
-            }.also { container.addView(it) }
-        }
-
-        val slider = Slider(this).apply {
-            valueFrom = from
-            valueTo = to
-            stepSize = 1f
-            value = initial.coerceIn(from, to)
-            isTickVisible = false
-            thumbTintList = ColorStateList.valueOf(COLOR_ACCENT_BLUE)
-            trackActiveTintList = ColorStateList.valueOf(COLOR_ACCENT_BLUE)
-            trackInactiveTintList = ColorStateList.valueOf(Color.argb(48, 255, 255, 255))
-            haloTintList = ColorStateList.valueOf(Color.argb(48, 91, 155, 255))
-            addOnChangeListener { _, newValue, fromUser ->
-                valueText.text = valueFormatter(newValue)
-                if (fromUser && !isBindingUi) {
-                    onChanged(newValue)
-                }
-            }
-        }
-        container.addView(
-            slider,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(2f)
-            }
-        )
-        return SliderRow(container, slider, valueText, subtitleView)
-    }
-
-    private class SwitchRow(
-        val container: LinearLayout,
-        val toggle: MaterialSwitch
-    )
-
-    private fun createSwitchRow(
-        title: String,
-        subtitle: String?,
-        checked: Boolean,
-        onCheckedChanged: (Boolean) -> Unit
-    ): SwitchRow {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48f)
-            setPadding(0, dp(2f), 0, dp(2f))
-        }
-        val textCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        textCol.addView(
-            TextView(this).apply {
-                text = title
-                setTextColor(COLOR_TEXT_PRIMARY)
-                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
-                typeface = Typeface.create(Typeface.DEFAULT, 500, false)
-            }
-        )
-        if (!subtitle.isNullOrBlank()) {
-            textCol.addView(
-                TextView(this).apply {
-                    text = subtitle
-                    setTextColor(COLOR_TEXT_SECONDARY)
-                    setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f)
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        topMargin = dp(2f)
-                    }
-                }
-            )
-        }
-        row.addView(
-            textCol,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(12f)
-            }
-        )
-
-        val toggle = MaterialSwitch(this).apply {
-            isChecked = checked
-            thumbTintList = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(Color.WHITE, Color.parseColor("#B5BED1"))
-            )
-            trackTintList = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(COLOR_ACCENT_BLUE, Color.parseColor("#2A3142"))
-            )
-            trackDecorationTintList = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(Color.TRANSPARENT, Color.argb(46, 255, 255, 255))
-            )
-            setOnCheckedChangeListener { _, isChecked ->
-                if (!isBindingUi) {
-                    onCheckedChanged(isChecked)
-                }
-            }
-        }
-        row.addView(toggle)
-        row.setOnClickListener {
-            if (toggle.isEnabled) {
-                toggle.toggle()
-            }
-        }
-        return SwitchRow(row, toggle)
     }
 
     private companion object {
         const val SAVE_DEBOUNCE_MS = 100L
-        val COLOR_BG = Color.parseColor("#0B0D12")
-        val COLOR_CARD_BG = Color.parseColor("#161A24")
-        val COLOR_CARD_BORDER = Color.argb(26, 255, 255, 255)
-        val COLOR_TEXT_PRIMARY = Color.parseColor("#F2F5FA")
-        val COLOR_TEXT_SECONDARY = Color.parseColor("#9AA5BA")
-        val COLOR_ACCENT_BLUE = Color.parseColor("#5B9BFF")
     }
 }

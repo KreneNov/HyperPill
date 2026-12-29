@@ -4,6 +4,9 @@ import android.app.Notification
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
+import android.media.session.MediaController
+import android.media.session.MediaSession
+import android.provider.Settings
 import android.service.notification.StatusBarNotification
 import android.view.MotionEvent
 import android.view.View
@@ -11,6 +14,7 @@ import android.view.ViewGroup
 import android.widget.Chronometer
 import android.widget.ImageView
 import android.widget.TextView
+import io.github.hyperpill.media.MediaCommand
 import io.github.hyperpill.model.DeviceScreenMetrics
 import io.github.hyperpill.model.PillConstants
 import io.github.hyperpill.util.HyperLogger
@@ -160,6 +164,13 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
     private val fieldThSwiped: Field? = findFieldOrNull(touchHandlerClass, "swiped")
     private val methodThOnIntercept: Method? = findMethodOrNull(touchHandlerClass, "onInterceptTouchEvent", MotionEvent::class.java)
 
+    // MiuiFullAodManager combines device support, the AOD switch, the full-screen style and the template.
+    private val fullAodManagerClass: Class<*>? = findClassOrNull("com.miui.interfaces.keyguard.IMiuiFullAodManager")
+    private val methodFullAodEnable: Method? = findMethodOrNull(fullAodManagerClass, "fullAodEnable")
+    private val methodGetImpl: Method? = findMethodOrNull(
+        findClassOrNull("com.miui.systemui.interfacesmanager.InterfacesImplManager"), "getImpl", Class::class.java
+    )
+
     // NotificationContainerViewModel
     private val fieldContainerStatusBarState: Field? = findFieldOrNull(containerVmClass, "statusBarState")
     private val methodContainerGetStackState: Method? = findMethodOrNull(containerVmClass, "getCurrentsStackState")
@@ -244,6 +255,12 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
     private val fieldMediaSong: Field? = findFieldOrNull(mediaDataClass, "song")
     private val fieldMediaArtist: Field? = findFieldOrNull(mediaDataClass, "artist")
     private val fieldMediaApp: Field? = findFieldOrNull(mediaDataClass, "app")
+    private val fieldHeaderController = findFieldOrNull(miuiMediaViewCtrlClass, "mediaController")
+    private val fieldMediaToken = findFieldOrNull(mediaDataClass, "token")
+    private val fieldMediaPackage = findFieldOrNull(mediaDataClass, "packageName")
+    private val fieldMediaActive = findFieldOrNull(mediaDataClass, "active")
+    private val fieldMediaPlaying = findFieldOrNull(mediaDataClass, "isPlaying")
+    private val fieldMediaDuration = findFieldOrNull(mediaDataClass, "mediaDuration")
     private val fieldMediaArtwork: Field? = findFieldOrNull(mediaDataClass, "artwork")
 
     // ExpandableNotificationRow / NotificationEntry / EntryAdapter / ExpandedNotification
@@ -384,6 +401,7 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
         private set
     var idNotifStackScroller: Int = 0
         private set
+    private val mediaActions = IntArray(5)
     var idMiMediaControls: Int = 0
         private set
     var idAodRootView: Int = 0
@@ -403,6 +421,9 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
         idCcContentContainer = res.getIdentifier("content_container", "id", PillConstants.TARGET_PACKAGE)
         idCcSecondaryParent = res.getIdentifier("secondary_container_parent", "id", PillConstants.TARGET_PACKAGE)
         idNotifStackScroller = res.getIdentifier("notification_stack_scroller", "id", PillConstants.TARGET_PACKAGE)
+        for (i in mediaActions.indices) {
+            mediaActions[i] = res.getIdentifier("action$i", "id", PillConstants.TARGET_PACKAGE)
+        }
         idMiMediaControls = res.getIdentifier("mi_media_controls", "id", PillConstants.TARGET_PACKAGE)
         idAodRootView = res.getIdentifier("aod_root_view", "id", PillConstants.TARGET_PACKAGE)
         idAodBlackBgView = res.getIdentifier("black_bg_view", "id", PillConstants.TARGET_PACKAGE)
@@ -582,6 +603,22 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
         val lazy = safeGet(fieldContainerFullAodDelegate, containerVm) ?: return null
         val flow = unwrapLazy(lazy) ?: return null
         return readFlowValue(flow) as? Boolean
+    }
+
+    /**
+     * Whether the coming sleep can end in Full AOD. Known before [getContainerIsShowingFullAod], which
+     * only turns true once the transition runs. ROMs without the manager fall back to its settings keys.
+     */
+    fun isFullAodEnabled(context: Context): Boolean {
+        runCatching {
+            methodFullAodEnable?.invoke(methodGetImpl?.invoke(null, fullAodManagerClass)) as? Boolean
+        }.getOrNull()?.let { return it }
+        return runCatching {
+            val resolver = context.contentResolver
+            Settings.Secure.getInt(resolver, "doze_always_on", 0) != 0 &&
+                Settings.Secure.getInt(resolver, "full_screen_aod_on", 0) != 0 &&
+                Settings.Secure.getInt(resolver, "full_screen_aod_support", 1) == 1
+        }.getOrDefault(false)
     }
 
     fun getContainerDefaultStateIsNumber(containerVm: Any): Boolean? {
@@ -1137,6 +1174,38 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
         val holder = safeGet(fieldPanelHolder, panel) ?: return null
         val field = getCachedField(panelHolderAlbumFieldCache, holder.javaClass, "albumView") ?: return null
         return safeGet(field, holder) as? ImageView
+    }
+
+    fun headerController(owner: Any, data: Any, context: Context): MediaController? {
+        val controller = safeGet(fieldHeaderController, owner) as? MediaController
+        val token = safeGet(fieldMediaToken, data) as? MediaSession.Token
+        if (controller != null && controller.packageName == mediaPackage(data) &&
+            (token == null || token == controller.sessionToken)
+        ) return controller
+        return token?.let { runCatching { MediaController(context, it) }.getOrNull() }
+    }
+
+    fun mediaPackage(data: Any) = safeGet(fieldMediaPackage, data) as? String
+    fun mediaActive(data: Any) = safeGetBoolean(fieldMediaActive, data, false) && !isMediaDataResumption(data)
+    fun mediaPlaying(data: Any) = safeGet(fieldMediaPlaying, data) as? Boolean == true
+    fun mediaDuration(data: Any) = (safeGet(fieldMediaDuration, data) as? Long ?: 0L).coerceAtLeast(0L)
+
+    fun clickHeaderAction(header: View, command: MediaCommand): Boolean {
+        // The Xiaomi 14 has action1/2/3, but other players may move them among action0..4.
+        for (i in mediaActions.indices) {
+            if (mediaActions[i] == 0) continue
+            val button = header.findViewById<View>(mediaActions[i]) ?: continue
+            if (!button.isEnabled || !button.isClickable || button.visibility != View.VISIBLE) continue
+            val name = button.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val action = when (name) {
+                "previous", "previous track", "previous song", "bài trước", "bản nhạc trước", "上一首" -> MediaCommand.PREVIOUS
+                "play", "pause", "play/pause", "phát", "tạm dừng", "播放", "暂停" -> MediaCommand.TOGGLE
+                "next", "next track", "next song", "bài tiếp theo", "bản nhạc tiếp theo", "下一首" -> MediaCommand.NEXT
+                else -> null
+            }
+            if (action == command) return button.performClick()
+        }
+        return false
     }
 
     fun isMediaDataResumption(mediaData: Any?): Boolean =

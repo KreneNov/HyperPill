@@ -37,6 +37,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.hyperpill.anim.ColorOsSpring
 import io.github.hyperpill.anim.EarBadgeMotion
+import io.github.hyperpill.anim.MediaBox
 import io.github.hyperpill.anim.MorphBounds
 import io.github.hyperpill.anim.MorphShellHost
 import io.github.hyperpill.anim.PillStackMorphController
@@ -63,6 +64,7 @@ class HyperPillView(
 ) : FrameLayout(context), MorphShellHost {
 
     interface Callbacks {
+        fun onMediaArtworkTap()
         fun onPlayPauseClicked()
         fun onFocusActionClicked(item: PillCard.FocusItem)
         fun onCardBodyTapped(card: PillCard)
@@ -89,7 +91,6 @@ class HyperPillView(
 
     private var activeConfig: HyperPillConfig = initialConfig.sanitized()
 
-    private var configuredBlurRadiusPx: Int = activeConfig.backgroundBlurRadiusPx
     private var aodTargetAlpha: Float = activeConfig.aodTargetAlpha
 
     // ColorOS 17 short & thick capsule proportions (45dp by default)
@@ -148,7 +149,7 @@ class HyperPillView(
     private val fontScaleCap = context.resources.configuration.fontScale.coerceIn(0.85f, 1.10f)
     private val mediaPadHPx = dp(6.5f).roundToInt()
     private val mediaArtSizePx = dp(32f).roundToInt()
-    private val mediaArtCornerPx = dp(9f)
+    private val mediaArtCornerPx = dp(8f)
     private val mediaGapPx = dp(8f).roundToInt()
     private val mediaTextToEqGapPx = dp(5f).roundToInt()
     private val mediaEqSizePx = dp(10f).roundToInt()
@@ -198,11 +199,9 @@ class HyperPillView(
 
     // Dedicated capsule child holds blur + glass so dots sit outside cleanly without LAYER_TYPE_HARDWARE
     private val pillCapsule: PillCapsuleContainer
-    private val miuiBlurSupported: Boolean = isMiuiBackgroundBlurSupported()
-    private var isBlurEffectivelyActive: Boolean = false
+    private val material: HyperGlassMaterial
+    private var lightForeground = true
     private var isTransitionPerformanceSuspended: Boolean = false
-    private var lastAppliedMiuiBlurEnabled: Boolean? = null
-    private var lastAppliedMiuiBlurRadiusPx: Int = -1
     private val glassBg: GlassPillBackgroundDrawable
 
     // Single content root inside pillCapsule holding BOTH card slots (including Focus Stop buttons)
@@ -394,6 +393,8 @@ class HyperPillView(
     private var isHandlingTouch = false
     private var downRawX = 0f
     private var downRawY = 0f
+    private var downInArtwork = false
+    private var immersiveActive = false
     private var downInPlayPause = false
     private var downInFocusAction = false
     private var activeGesture = GestureAxis.NONE
@@ -444,15 +445,9 @@ class HyperPillView(
                 }
             }
         }
-        glassBg = GlassPillBackgroundDrawable(glassBorderStrokePx, blurEnabled = false)
-        glassBg.applyGlassConfig(
-            liquidGlassEnabled = activeConfig.liquidGlassEnabled,
-            edgeSheenEnabled = activeConfig.edgeSheenEnabled,
-            ambientTintEnabled = activeConfig.ambientTintEnabled,
-            tintMaxAlpha = activeConfig.tintMaxAlpha,
-            blurEnabled = miuiBlurSupported && configuredBlurRadiusPx > 0
-        )
-        pillCapsule.background = glassBg
+        material = HyperGlassMaterial(pillCapsule, glassBorderStrokePx)
+        material.configure(activeConfig)
+        glassBg = material.drawable
         updatePillVisualBounds()
 
         contentRoot = FrameLayout(context).apply {
@@ -464,6 +459,7 @@ class HyperPillView(
         }
         slotA = CardSlot(context)
         slotB = CardSlot(context)
+        updateTextContrast()
         slotA.visibility = View.VISIBLE
         slotB.visibility = View.GONE
         activeSlot = slotA
@@ -767,31 +763,26 @@ class HyperPillView(
      * AOD direction ([isAodBlurReleased]). The radius is never animated.
      */
     private fun applyBackgroundBlurState() {
-        val blurConfigured = miuiBlurSupported && configuredBlurRadiusPx > 0
-        if (!isAttachedToWindow) {
-            glassBg.setBlurEnabled(blurConfigured)
-            return
-        }
-        val wantBlur = blurConfigured && !isAodBlurReleased
-        val targetRadius = if (wantBlur) configuredBlurRadiusPx else 0
-        if (lastAppliedMiuiBlurEnabled == wantBlur && lastAppliedMiuiBlurRadiusPx == targetRadius) {
-            glassBg.setBlurEnabled(isBlurEffectivelyActive)
-            return
-        }
-        val ok = if (wantBlur) {
-            setMiuiBackgroundBlurEnabled(pillCapsule, enabled = true, blurRadiusPx = targetRadius)
-        } else {
-            if (miuiBlurSupported && lastAppliedMiuiBlurEnabled == true) {
-                setMiuiBackgroundBlurEnabled(pillCapsule, enabled = false, blurRadiusPx = 0)
-            }
-            false
-        }
-        lastAppliedMiuiBlurEnabled = wantBlur
-        lastAppliedMiuiBlurRadiusPx = targetRadius
-        // While AOD holds the blur off, the lockscreen palette stays ready for the way back.
-        isBlurEffectivelyActive = if (wantBlur) ok else blurConfigured && isBlurEffectivelyActive
-        HyperLogger.d { "PillCapsuleContainer MiBlur supported=$miuiBlurSupported radius=$targetRadius applied=$ok" }
-        glassBg.setBlurEnabled(isBlurEffectivelyActive)
+        material.sync(isAttachedToWindow && isShown && windowVisibility == VISIBLE, isAodBlurReleased)
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        material.sync(isVisible && isAttachedToWindow, isAodBlurReleased)
+    }
+
+    private fun setLightForeground(light: Boolean) {
+        // NotificationNumStateView.isColorLight refers to its foreground (white vs black).
+        if (lightForeground == light) return
+        lightForeground = light
+        glassBg.setWallpaperLight(light)
+        updateTextContrast()
+    }
+
+    private fun updateTextContrast() {
+        val shadow = !lightForeground && activeConfig.useHyperGlass
+        slotA.setTextShadow(shadow)
+        slotB.setTextShadow(shadow)
     }
 
     /**
@@ -828,6 +819,8 @@ class HyperPillView(
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        material.configure(activeConfig)
+        applyBackgroundBlurState()
         callbacks.onDisplayConfigurationChanged()
     }
 
@@ -838,7 +831,6 @@ class HyperPillView(
         maxPillWidthPx = computeMaxPillWidthPx(sanitized, minPillWidthPx)
         updateWidthBounds()
         totalHeightPx = capsuleHeightPx + dotsGapPx + dotHeightPx
-        configuredBlurRadiusPx = sanitized.backgroundBlurRadiusPx
         aodTargetAlpha = sanitized.aodTargetAlpha
 
         pivotY = capsuleHeightPx * 0.5f
@@ -860,14 +852,9 @@ class HyperPillView(
         slotA.updateMaxWidthConstraints()
         slotB.updateMaxWidthConstraints()
 
+        material.configure(sanitized)
         applyBackgroundBlurState()
-        glassBg.applyGlassConfig(
-            liquidGlassEnabled = sanitized.liquidGlassEnabled,
-            edgeSheenEnabled = sanitized.edgeSheenEnabled,
-            ambientTintEnabled = sanitized.ambientTintEnabled,
-            tintMaxAlpha = sanitized.tintMaxAlpha,
-            blurEnabled = isBlurEffectivelyActive
-        )
+        updateTextContrast()
 
         if (!sanitized.effectiveMiniEqualizerEnabled) {
             stopAllEqualizersImmediately()
@@ -940,12 +927,7 @@ class HyperPillView(
         }
         preDrawRegistered = false
         recycleVelocityTracker()
-        if (miuiBlurSupported && lastAppliedMiuiBlurEnabled == true) {
-            setMiuiBackgroundBlurEnabled(pillCapsule, enabled = false, blurRadiusPx = 0)
-        }
-        lastAppliedMiuiBlurEnabled = null
-        lastAppliedMiuiBlurRadiusPx = -1
-        isBlurEffectivelyActive = false
+        material.sync(false)
         stopAllChronometersImmediately()
         stopAllEqualizersImmediately()
         glassBg.cancelAnimators()
@@ -970,7 +952,7 @@ class HyperPillView(
             MeasureSpec.makeMeasureSpec(maxPillWidthPx, MeasureSpec.AT_MOST),
             MeasureSpec.makeMeasureSpec(dotHeightPx, MeasureSpec.EXACTLY)
         )
-        setMeasuredDimension(outerContainerWidthPx, totalHeightPx)
+        setMeasuredDimension(outerContainerWidthPx, maxOf(totalHeightPx, dp(52f).roundToInt()))
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -1339,7 +1321,7 @@ class HyperPillView(
         hideImmediately: Boolean = false,
         suspendBlurAndFx: Boolean = false
     ) {
-        glassBg.setWallpaperLight(isWallpaperLight)
+        setLightForeground(isWallpaperLight)
         setAodVisualMode(inAod, animate = animateAod)
         setTransitionPerformanceSuspended(suspendBlurAndFx)
 
@@ -1609,7 +1591,7 @@ class HyperPillView(
         activeIndex: Int,
         isWallpaperLight: Boolean
     ) {
-        glassBg.setWallpaperLight(isWallpaperLight)
+        setLightForeground(isWallpaperLight)
         setAodVisualMode(inAod = false, animate = false)
         setTransitionPerformanceSuspended(false)
 
@@ -1942,7 +1924,7 @@ class HyperPillView(
     }
 
     private fun updateActiveMediaAndChrono(activeCard: PillCard?, shouldShow: Boolean) {
-        val visibleNow = shouldShow &&
+        val visibleNow = shouldShow && !immersiveActive &&
             !isAodFxSuspended &&
             !isTransitionPerformanceSuspended &&
             lastLiveAlpha > PillConstants.ALPHA_VISIBLE_THRESHOLD
@@ -1961,7 +1943,7 @@ class HyperPillView(
             activeCard.snapshot.isPlaying
         activeSlot.setEqualizerColor(currentBrightAccentColor)
         activeSlot.setEqualizerVisible(showEq)
-        val shouldRun = isAttachedToWindow &&
+        val shouldRun = isAttachedToWindow && !immersiveActive &&
             isShowingState &&
             !isAodFxSuspended &&
             !isTransitionPerformanceSuspended &&
@@ -2577,6 +2559,40 @@ class HyperPillView(
             rawY >= tempRect.top && rawY <= tempRect.bottom
     }
 
+    val capsuleScale get() = pillCapsule.scaleX
+
+    fun mediaArtworkBounds(): MediaBox? {
+        val art = activeSlot.artworkView
+        if (currentCard !is PillCard.Media || art.width <= 0 || !art.isAttachedToWindow) return null
+        art.getLocationOnScreen(tempLocation)
+        val x = tempLocation[0].toFloat()
+        val y = tempLocation[1].toFloat()
+        val size = art.width * pillCapsule.scaleX * scaleX
+        return MediaBox(x, y, x + size, y + size)
+    }
+
+    private fun isArtworkHit(event: MotionEvent): Boolean {
+        if (!activeConfig.immersiveMediaEnabled || isMorphVisualActive || currentCard !is PillCard.Media) return false
+        val art = activeSlot.artworkView
+        if (art.width <= 0 || art.visibility != View.VISIBLE) return false
+        art.getLocationOnScreen(tempLocation)
+        val radius = maxOf(dp(26f), art.width * 0.5f)
+        return abs(event.rawX - (tempLocation[0] + art.width * 0.5f)) <= radius &&
+            event.y >= 0f && event.y <= radius * 2f
+    }
+
+    /** Keep liveAlpha, NUMBER, clamp and AOD ownership in their existing pipelines. */
+    fun setImmersiveHandoff(active: Boolean, fraction: Float) {
+        val opacityTarget = 1f - (fraction * 5f).coerceIn(0f, 1f)
+        if (transitionAlpha != opacityTarget) transitionAlpha = opacityTarget
+        if (immersiveActive == active) return
+        immersiveActive = active
+        val opacity = if (active) 0f else 1f
+        slotA.artworkView.alpha = opacity
+        slotB.artworkView.alpha = opacity
+        updateActiveMediaAndChrono(currentCard, isShowingState)
+    }
+
     private fun isPointInPlayPauseButton(rawX: Float, rawY: Float): Boolean {
         if (currentCard !is PillCard.Media) return false
         val btn = activeSlot.playPauseButton
@@ -2657,7 +2673,7 @@ class HyperPillView(
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (isInAodAppearance) {
+        if (isInAodAppearance || immersiveActive) {
             return false
         }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -2665,7 +2681,7 @@ class HyperPillView(
                 visibility != View.VISIBLE ||
                 effectiveVisualAlpha < 0.05f ||
                 isProtectedUdfpsTouch(event.rawX, event.rawY) ||
-                !isLocalPointInPillHitBounds(event.x, event.y)
+                (!isLocalPointInPillHitBounds(event.x, event.y) && !isArtworkHit(event))
             ) {
                 return false
             }
@@ -2677,7 +2693,7 @@ class HyperPillView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (isInAodAppearance) return false
+        if (isInAodAppearance || immersiveActive) return false
         return HyperLogger.safeRun("HyperPillView.onTouchEvent") {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -2685,7 +2701,7 @@ class HyperPillView(
                         visibility != View.VISIBLE ||
                         effectiveVisualAlpha < 0.05f ||
                         isProtectedUdfpsTouch(event.rawX, event.rawY) ||
-                        !isLocalPointInPillHitBounds(event.x, event.y)
+                        (!isLocalPointInPillHitBounds(event.x, event.y) && !isArtworkHit(event))
                     ) {
                         return@safeRun false
                     }
@@ -2698,6 +2714,7 @@ class HyperPillView(
                     downRawY = event.rawY
                     val buttonsLive = areActionButtonsLive(isMorphVisualActive, contentRoot.alpha)
                     downInPlayPause = buttonsLive && isPointInPlayPauseButton(event.rawX, event.rawY)
+                    downInArtwork = buttonsLive && !downInPlayPause && isArtworkHit(event)
                     downInFocusAction = buttonsLive && !downInPlayPause && isPointInFocusActionButton(event.rawX, event.rawY)
                     activeGesture = when {
                         downInPlayPause -> GestureAxis.PLAY_PAUSE
@@ -2897,7 +2914,8 @@ class HyperPillView(
                             (card as? PillCard.FocusItem)?.let { callbacks.onFocusActionClicked(it) }
                         }
                         willTapBodyExpand -> {
-                            callbacks.onCardBodyTapped(card)
+                            if (downInArtwork && card is PillCard.Media) callbacks.onMediaArtworkTap()
+                            else callbacks.onCardBodyTapped(card)
                         }
                     }
                     true
@@ -4080,6 +4098,21 @@ class HyperPillView(
                 lastAppliedRenderBlurStep = 0
                 setRenderEffect(null)
             }
+        }
+
+        fun setTextShadow(enabled: Boolean) {
+            val radius = if (enabled) dp(1.5f) else 0f
+            val color = if (enabled) 0x99000000.toInt() else Color.TRANSPARENT
+            val offset = dp(0.5f)
+            mediaTitleView.setShadowLayer(radius, 0f, offset, color)
+            mediaSubtitleView.setShadowLayer(radius, 0f, offset, color)
+            focusChronometerView.setShadowLayer(radius, 0f, offset, color)
+            focusTitleView.setShadowLayer(radius, 0f, offset, color)
+            focusLabelView.setShadowLayer(radius, 0f, offset, color)
+            appNotifTitleView.setShadowLayer(radius, 0f, offset, color)
+            appNotifPreviewView.setShadowLayer(radius, 0f, offset, color)
+            appNotifCountBadge.setShadowLayer(radius, 0f, offset, color)
+            notifCountView.setShadowLayer(radius, 0f, offset, color)
         }
 
         fun stopChronometer() {

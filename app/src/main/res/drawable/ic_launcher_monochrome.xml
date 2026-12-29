@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Themed icons only use the alpha, so the same cut-outs stay readable in any tint. -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M39,40h30a14,14 0,0 1,0 28h-30a14,14 0,0 1,0 -28z
+            M37.5,47h5a4.5,4.5 0,0 1,4.5 4.5v5a4.5,4.5 0,0 1,-4.5 4.5h-5a4.5,4.5 0,0 1,-4.5 -4.5v-5a4.5,4.5 0,0 1,4.5 -4.5z
+            M55,52a2,2 0,0 1,4 0v4a2,2 0,0 1,-4 0z
+            M63,48a2,2 0,0 1,4 0v12a2,2 0,0 1,-4 0z
+            M71,50.5a2,2 0,0 1,4 0v7a2,2 0,0 1,-4 0z" />
+</vector>

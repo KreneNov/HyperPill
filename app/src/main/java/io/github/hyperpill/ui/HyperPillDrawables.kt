@@ -23,71 +23,18 @@ import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.util.LruCache
-import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import io.github.hyperpill.anim.ColorOsSpring
 import io.github.hyperpill.model.PillCard
-import io.github.hyperpill.util.HyperLogger
 import io.github.hyperpill.util.PerfWatch
-import java.lang.reflect.Method
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
-
-private object MiuiBlurMethods {
-    val radiusMethod: Method? by lazy {
-        runCatching { View::class.java.getMethod("setMiBackgroundBlurRadius", Int::class.javaPrimitiveType) }.getOrNull()
-    }
-    val modeMethod: Method? by lazy {
-        runCatching { View::class.java.getMethod("setMiBackgroundBlurMode", Int::class.javaPrimitiveType) }.getOrNull()
-            ?: runCatching { View::class.java.getMethod("setMiViewBlurMode", Int::class.javaPrimitiveType) }.getOrNull()
-    }
-    val scaleMethod: Method? by lazy {
-        runCatching { View::class.java.getMethod("setMiBackgroundBlurScaleRatio", Float::class.javaPrimitiveType) }.getOrNull()
-    }
-}
-
-fun isMiuiBackgroundBlurSupported(): Boolean {
-    return MiuiBlurMethods.radiusMethod != null && MiuiBlurMethods.modeMethod != null
-}
-
-/**
- * Attempts to enable HyperOS native background blur behind the view without blurring
- * the view's own text/artwork children. Never uses View.setRenderEffect(createBlurEffect).
- */
-fun tryEnableMiuiBackgroundBlur(view: View, blurRadiusPx: Int): Boolean {
-    return runCatching {
-        val radiusMethod = MiuiBlurMethods.radiusMethod ?: return false
-        val modeMethod = MiuiBlurMethods.modeMethod ?: return false
-        modeMethod.invoke(view, 1)
-        radiusMethod.invoke(view, blurRadiusPx)
-        runCatching { MiuiBlurMethods.scaleMethod?.invoke(view, 0.5f) }
-        HyperLogger.d { "Enabled native HyperOS background blur (radius=${blurRadiusPx}px)" }
-        true
-    }.getOrDefault(false)
-}
-
-fun setMiuiBackgroundBlurEnabled(view: View, enabled: Boolean, blurRadiusPx: Int): Boolean {
-    return runCatching {
-        val radiusMethod = MiuiBlurMethods.radiusMethod ?: return false
-        val modeMethod = MiuiBlurMethods.modeMethod ?: return false
-        if (enabled) {
-            modeMethod.invoke(view, 1)
-            radiusMethod.invoke(view, blurRadiusPx)
-            runCatching { MiuiBlurMethods.scaleMethod?.invoke(view, 0.5f) }
-        } else {
-            radiusMethod.invoke(view, 0)
-            modeMethod.invoke(view, 0)
-        }
-        view.invalidate()
-        true
-    }.getOrDefault(false)
-}
 
 /**
  * Renders a Drawable into a pre-scaled square Bitmap once on cache miss so UI slots never
@@ -313,7 +260,7 @@ object AccentColorExtractor {
 }
 
 /**
- * Sharp dark Liquid Glass pill background with full capsule rounding (radius = height / 2),
+ * Shared glass surface for a capsule or an explicitly rounded control card,
  * soft top sheen, ambient radial color tint (260ms smooth crossfade), crisp 1dp border, and
  * one-shot 480ms specular edge sheen glint. Zero allocations inside draw().
  */
@@ -334,6 +281,20 @@ class GlassPillBackgroundDrawable(
         style = Paint.Style.STROKE
         strokeWidth = maxOf(strokeWidthPx * 1.45f, strokeWidthPx + 0.6f)
     }
+    private val rim = LinearGradient(
+        0f, 0f, 1f, 1f,
+        intArrayOf(white(193), white(111), white(37), white(24), white(70), white(166)),
+        floatArrayOf(0f, 0.19f, 0.43f, 0.59f, 0.83f, 1f), Shader.TileMode.CLAMP
+    )
+    private val innerGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokeWidthPx * 3.2f
+        shader = rim
+    }
+    private val innerRect = RectF()
+    private val rimMatrix = Matrix()
+    private var hyperGlass = false
+    private var nativeGlass = false
     private val sheenMatrix = Matrix()
     private val borderMatrix = Matrix()
     private val prevTintMatrix = Matrix()
@@ -408,6 +369,7 @@ class GlassPillBackgroundDrawable(
     private var tintMaxAlpha: Int = 52
 
     init {
+        rebuildPaletteShaders()
         updatePalette()
     }
 
@@ -426,10 +388,13 @@ class GlassPillBackgroundDrawable(
     fun setBlurEnabled(enabled: Boolean) {
         if (blurEnabled == enabled) return
         blurEnabled = enabled
-        prevTintShader = if (tintBlendProgress < 0.999f) buildAmbientTintShader(prevTintColor) else null
-        currTintShader = buildAmbientTintShader(currTintColor)
-        prevAmbientTintPaint.shader = prevTintShader
-        currAmbientTintPaint.shader = currTintShader
+        updatePalette()
+        invalidateSelf()
+    }
+
+    fun setNativeGlass(enabled: Boolean) {
+        if (nativeGlass == enabled) return
+        nativeGlass = enabled
         updatePalette()
         invalidateSelf()
     }
@@ -439,16 +404,18 @@ class GlassPillBackgroundDrawable(
         edgeSheenEnabled: Boolean,
         ambientTintEnabled: Boolean,
         tintMaxAlpha: Int,
-        blurEnabled: Boolean
+        blurEnabled: Boolean,
+        hyperGlass: Boolean
     ) {
         val clampedTintAlpha = tintMaxAlpha.coerceIn(0, 255)
-        val changed = this.liquidGlassEnabled != liquidGlassEnabled ||
+        val changed = this.hyperGlass != hyperGlass || this.liquidGlassEnabled != liquidGlassEnabled ||
             this.edgeSheenEnabled != edgeSheenEnabled ||
             this.ambientTintEnabled != ambientTintEnabled ||
             this.tintMaxAlpha != clampedTintAlpha ||
             this.blurEnabled != blurEnabled
         if (!changed) return
 
+        this.hyperGlass = hyperGlass
         this.liquidGlassEnabled = liquidGlassEnabled
         this.edgeSheenEnabled = edgeSheenEnabled
         this.ambientTintEnabled = ambientTintEnabled
@@ -473,6 +440,7 @@ class GlassPillBackgroundDrawable(
             currAmbientTintPaint.shader = currTintShader
         }
         updatePalette()
+        applyShaderMatrices()
         invalidateSelf()
     }
 
@@ -575,7 +543,7 @@ class GlassPillBackgroundDrawable(
         val r = Color.red(rgbColor)
         val g = Color.green(rgbColor)
         val b = Color.blue(rgbColor)
-        val peakAlpha = if (blurEnabled) tintMaxAlpha else (tintMaxAlpha * 0.88f).roundToInt().coerceAtLeast(1)
+        val peakAlpha = if (hyperGlass) (tintMaxAlpha * 0.36f).roundToInt() else tintMaxAlpha
         val midAlpha = (peakAlpha * 0.42f).roundToInt().coerceAtLeast(1)
         // Unit-space radial gradient scaled via pre-allocated Matrix in applyShaderMatrices()
         return RadialGradient(
@@ -593,20 +561,24 @@ class GlassPillBackgroundDrawable(
     }
 
     private fun updatePalette() {
+        borderPaint.shader = if (hyperGlass) rim else borderShader
+        aodBorderAlpha = if (isColorLight) 88 else 112
         awakeFillColor = when {
+            hyperGlass && isPressedState -> 0x36ffffff
+            hyperGlass && nativeGlass -> 0x080d1b32
+            hyperGlass && blurEnabled -> 0x25102138
+            hyperGlass -> 0x49102138
             blurEnabled && isPressedState -> Color.argb(156, 62, 68, 84)
             blurEnabled && !isColorLight -> Color.argb(136, 36, 40, 52)
             blurEnabled -> Color.argb(118, 44, 48, 62)
             isPressedState -> Color.argb(214, 52, 57, 70)
             else -> Color.argb(188, 34, 38, 48)
         }
-        rebuildPaletteShaders()
-        applyShaderMatrices()
     }
 
     private fun white(alpha: Int): Int = Color.argb(alpha, 255, 255, 255)
 
-    /** Allocates unit-space shaders only on palette/config changes, never during 120Hz bounds morphing. */
+    /** Allocate once. Phase transitions only switch paint values. */
     private fun rebuildPaletteShaders() {
         sheenShader = LinearGradient(
             0f,
@@ -681,6 +653,10 @@ class GlassPillBackgroundDrawable(
             it.setLocalMatrix(borderMatrix)
         }
 
+        rimMatrix.setScale(w, h)
+        rimMatrix.postTranslate(bounds.left.toFloat(), top)
+        rim.setLocalMatrix(rimMatrix)
+
         specularBandWidth = maxOf(w * 0.48f, h * 1.4f)
 
         val cx = bounds.left + h * 0.62f
@@ -701,6 +677,8 @@ class GlassPillBackgroundDrawable(
     override fun onBoundsChange(bounds: Rect) {
         super.onBoundsChange(bounds)
         fillRect.set(bounds)
+        innerRect.set(fillRect)
+        innerRect.inset(innerGlow.strokeWidth * 0.5f, innerGlow.strokeWidth * 0.5f)
         val halfStroke = strokeWidthPx * 0.5f
         borderRect.set(
             bounds.left + halfStroke,
@@ -726,8 +704,9 @@ class GlassPillBackgroundDrawable(
         val restingAodStroke = if (liquidGlassEnabled) AOD_STROKE_RESIDUAL * (1f - stroke) else 0f
         fillPaint.color = blendArgb(awakeFillColor, AOD_FILL_COLOR, aodProgress)
         fillPaint.alpha = (fillPaint.alpha * customAlpha) / 255
-        sheenPaint.alpha = (255f * stroke * opacity).roundToInt()
-        borderPaint.alpha = ((255f * stroke + aodBorderAlpha * restingAodStroke) * opacity).roundToInt()
+        val rimStrength = if (hyperGlass && nativeGlass) 0.38f else 1f
+        sheenPaint.alpha = ((if (hyperGlass) 82f else 255f) * stroke * opacity).roundToInt()
+        borderPaint.alpha = ((255f * stroke * rimStrength + aodBorderAlpha * restingAodStroke) * opacity).roundToInt()
 
         canvas.drawRoundRect(fillRect, fillRadius, fillRadius, fillPaint)
 
@@ -744,6 +723,11 @@ class GlassPillBackgroundDrawable(
 
         if (liquidGlassEnabled && stroke > 0f) {
             canvas.drawRoundRect(fillRect, fillRadius, fillRadius, sheenPaint)
+            if (hyperGlass) {
+                val innerRadius = (fillRadius - innerGlow.strokeWidth * 0.5f).coerceAtLeast(0f)
+                innerGlow.alpha = (52f * stroke * opacity * rimStrength).roundToInt()
+                canvas.drawRoundRect(innerRect, innerRadius, innerRadius, innerGlow)
+            }
         }
         if (aodProgress > 0f) {
             scrimPaint.alpha = (255f * ColorOsSpring.aodScrimAlpha(aodProgress) * opacity).roundToInt()
@@ -969,6 +953,38 @@ class CircularBitmapDrawable(private val bitmap: Bitmap) : Drawable() {
     override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
+/** Centered 24-unit symbols. Construct the path once, including the 6.25% optical shift. */
+internal class MediaGlyphs {
+    private val triangle = Path().apply {
+        moveTo(-9.5f, -8.6f)
+        cubicTo(-9.5f, -11.8f, -7.55f, -12.85f, -4.75f, -11.35f)
+        lineTo(10.5f, -3.05f)
+        cubicTo(13.17f, -1.6f, 13.17f, 1.6f, 10.5f, 3.05f)
+        lineTo(-4.75f, 11.35f)
+        cubicTo(-7.55f, 12.85f, -9.5f, 11.8f, -9.5f, 8.6f)
+        close()
+    }
+
+    fun drawPlayPause(canvas: Canvas, paint: Paint, playing: Boolean) {
+        if (playing) {
+            canvas.drawRoundRect(-9.5f, -12f, -2.5f, 12f, 3.5f, 3.5f, paint)
+            canvas.drawRoundRect(2.5f, -12f, 9.5f, 12f, 3.5f, 3.5f, paint)
+        } else {
+            canvas.drawPath(triangle, paint)
+        }
+    }
+
+    fun drawSkip(canvas: Canvas, paint: Paint, previous: Boolean) {
+        val save = canvas.save()
+        canvas.scale(if (previous) -0.79f else 0.79f, 1f)
+        canvas.translate(-12f, 0f)
+        canvas.drawPath(triangle, paint)
+        canvas.translate(21f, 0f)
+        canvas.drawPath(triangle, paint)
+        canvas.restoreToCount(save)
+    }
+}
+
 class PlayPauseIconDrawable(
     private var showingPause: Boolean,
     color: Int = Color.WHITE
@@ -977,8 +993,7 @@ class PlayPauseIconDrawable(
         this.color = color
         style = Paint.Style.FILL
     }
-    private val path = Path()
-    private val barRect = RectF()
+    private val glyphs = MediaGlyphs()
 
     fun setShowingPause(pause: Boolean) {
         if (showingPause == pause) return
@@ -988,31 +1003,12 @@ class PlayPauseIconDrawable(
 
     override fun draw(canvas: Canvas) {
         if (bounds.isEmpty) return
-        val w = bounds.width().toFloat()
-        val h = bounds.height().toFloat()
-        val l = bounds.left.toFloat()
-        val t = bounds.top.toFloat()
-
-        if (showingPause) {
-            val barW = w * 0.16f
-            val gap = w * 0.18f
-            val top = t + h * 0.22f
-            val bottom = t + h * 0.78f
-            val cx = l + w * 0.5f
-            val corner = barW * 0.4f
-
-            barRect.set(cx - gap * 0.5f - barW, top, cx - gap * 0.5f, bottom)
-            canvas.drawRoundRect(barRect, corner, corner, paint)
-            barRect.set(cx + gap * 0.5f, top, cx + gap * 0.5f + barW, bottom)
-            canvas.drawRoundRect(barRect, corner, corner, paint)
-        } else {
-            path.reset()
-            path.moveTo(l + w * 0.34f, t + h * 0.21f)
-            path.lineTo(l + w * 0.79f, t + h * 0.50f)
-            path.lineTo(l + w * 0.34f, t + h * 0.79f)
-            path.close()
-            canvas.drawPath(path, paint)
-        }
+        val save = canvas.save()
+        val scale = minOf(bounds.width(), bounds.height()) * 0.68f / 24f
+        canvas.translate(bounds.exactCenterX(), bounds.exactCenterY())
+        canvas.scale(scale, scale)
+        glyphs.drawPlayPause(canvas, paint, showingPause)
+        canvas.restoreToCount(save)
     }
 
     override fun setAlpha(alpha: Int) {

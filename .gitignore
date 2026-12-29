@@ -7,3 +7,12 @@ local.properties
 *.log
 hs_err_pid*.log
 captures/
+*.apk
+*.aab
+*.keystore
+*.jks
+hs_err_pid*
+backups/
+refs/
+refs_coloros17/
+mi14_sysui/

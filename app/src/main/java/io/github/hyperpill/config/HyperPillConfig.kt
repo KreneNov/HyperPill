@@ -18,13 +18,18 @@ data class HyperPillConfig(
     val clockDepthAlphaPercent: Int = DEFAULT_CLOCK_DEPTH_ALPHA_PERCENT,
     val showOnFullAod: Boolean = DEFAULT_SHOW_ON_FULL_AOD,
     val aodAlphaPercent: Int = DEFAULT_AOD_ALPHA_PERCENT,
-    val alwaysCollapseOnLock: Boolean = DEFAULT_ALWAYS_COLLAPSE_ON_LOCK
+    val immersiveMediaEnabled: Boolean = true,
+    val alwaysCollapseOnLock: Boolean = DEFAULT_ALWAYS_COLLAPSE_ON_LOCK,
+    val liquidGlass: Boolean = true
 ) {
     val pillMinWidthDp: Int
         get() {
             val safeMax = pillMaxWidthDp.coerceIn(MIN_PILL_MAX_WIDTH_DP, MAX_PILL_MAX_WIDTH_DP)
             return (safeMax - 44).coerceIn(136, safeMax - 20)
         }
+
+    val useHyperGlass: Boolean
+        get() = liquidGlassEnabled && liquidGlass
 
     val effectiveEdgeSheenEnabled: Boolean
         get() = liquidGlassEnabled && edgeSheenEnabled

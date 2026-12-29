@@ -1,5 +1,52 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">HyperPill</string>
+    <string name="app_name" translatable="false">HyperPill</string>
+    <string name="language_vi" translatable="false">Tiếng Việt</string>
+    <string name="language_en" translatable="false">English</string>
+    <string name="author" translatable="false">Krene (Nguyễn Đăng Khánh)</string>
+    <string name="github" translatable="false">GitHub</string>
+    <string name="telegram" translatable="false">Telegram</string>
+
     <string name="xposed_description">ColorOS 17 style lockscreen notification &amp; media pill for HyperOS (Xiaomi 14)</string>
+    <string name="module_inactive">Enable HyperPill in LSPosed to apply settings.</string>
+    <string name="live_preview">Live Preview</string>
+    <string name="preview_awake">Screen on</string>
+    <string name="preview_aod">AOD</string>
+    <string name="preview_aod_hidden">Hidden on Full AOD</string>
+    <string name="test_sheen">Test Sheen</string>
+    <string name="sheen_needs_awake">Switch to Screen on to try it.</string>
+    <string name="sheen_needs_effects">Turn on glass effects and edge sheen to try it.</string>
+    <string name="section_size">Size &amp; Position</string>
+    <string name="pill_height">Height</string>
+    <string name="pill_max_width">Maximum width</string>
+    <string name="pill_lift">Pill lift</string>
+    <string name="fod_note">Automatically avoids the fingerprint sensor.</string>
+    <string name="section_effects">Material &amp; Effects</string>
+    <string name="glass_effects">Glass effects</string>
+    <string name="liquid_glass">Match system Liquid Glass</string>
+    <string name="edge_sheen">Edge sheen</string>
+    <string name="ambient_tint">Tint from album art</string>
+    <string name="tint_strength">Tint strength</string>
+    <string name="equalizer">Music equalizer</string>
+    <string name="background_blur">Background blur</string>
+    <string name="off">Off</string>
+    <string name="clock_opacity">Clock opacity when expanded</string>
+    <string name="show_on_aod">Show on AOD</string>
+    <string name="aod_brightness">AOD brightness</string>
+    <string name="immersive_media">Full-screen music player</string>
+    <string name="collapse_on_lock">Collapse when locking</string>
+    <string name="section_language">Language</string>
+    <string name="language_system">System default</string>
+    <string name="section_about">About</string>
+    <string name="version">Version %1$s</string>
+    <string name="link_failed">No app can open this link.</string>
+    <string name="reset">Reset</string>
+    <string name="sync_now">Sync now</string>
+    <string name="sync_sent">Settings sent to SystemUI</string>
+    <string name="sync_local">Saved locally. Enable the module in LSPosed to apply.</string>
+    <string name="reset_title">Reset settings?</string>
+    <string name="reset_message">Restore every option to the HyperPill %1$s defaults.</string>
+    <string name="cancel">Cancel</string>
+    <string name="reset_done">Defaults restored</string>
+    <string name="save_failed">Could not save settings. %1$s</string>
 </resources>

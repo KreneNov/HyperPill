@@ -18,10 +18,22 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import io.github.hyperpill.anim.PlaybackTimeline
 import io.github.hyperpill.model.MediaSnapshot
 import io.github.hyperpill.ui.renderDrawableToScaledBitmap
 import io.github.hyperpill.util.HyperLogger
 import java.lang.ref.WeakReference
+
+enum class MediaCommand { PREVIOUS, TOGGLE, NEXT, SEEK }
+
+/** Keep large covers and position-only callbacks out of carousel equality and card memory. */
+data class ImmersiveTrack(
+    val snapshot: MediaSnapshot,
+    val cover: Bitmap?,
+    val timeline: PlaybackTimeline,
+    val mediaKey: String,
+    val trackKey: String = "${snapshot.packageName}:${snapshot.title}:${snapshot.subtitle}"
+)
 
 /**
  * Primary media data source powered directly by Android SDK MediaSessionManager
@@ -30,6 +42,8 @@ import java.lang.ref.WeakReference
  */
 class MediaSessionTracker(
     context: Context,
+    private val onTrackChanged: (ImmersiveTrack?) -> Unit,
+    private val clickHeader: (MediaCommand) -> Boolean,
     private val onMediaChanged: (MediaSnapshot?) -> Unit
 ) {
     private val appContext: Context = context.applicationContext ?: context
@@ -46,6 +60,11 @@ class MediaSessionTracker(
     private var fallbackTitle: String? = null
     private var fallbackSubtitle: String? = null
     private var fallbackArtwork: Bitmap? = null
+    var currentTrack: ImmersiveTrack? = null
+        private set
+    private var headerFallback: ImmersiveTrack? = null
+    private var headerController: MediaController? = null
+    private var activeSessions = emptyList<MediaController>()
     private var isStarted = false
     private var lastDispatchedSnapshot: MediaSnapshot? = null
     private val artworkScaleCache = LruCache<String, Bitmap>(16)
@@ -64,7 +83,11 @@ class MediaSessionTracker(
     private class TrackedEntry(
         val controller: MediaController,
         val callback: MediaController.Callback
-    )
+    ) {
+        // Never re-fetch a large Binder bitmap for a position-only callback.
+        var playback = runCatching { controller.playbackState }.getOrNull()
+        var metadata = runCatching { controller.metadata }.getOrNull()
+    }
 
     @SuppressLint("MissingPermission")
     fun start() {
@@ -101,7 +124,7 @@ class MediaSessionTracker(
     ) {
         if (!title.isNullOrBlank()) fallbackTitle = title
         if (!subtitle.isNullOrBlank()) fallbackSubtitle = subtitle
-        if (artwork != null && !artwork.isRecycled) fallbackArtwork = downscaleBitmap(artwork)
+        if (artwork != null && !artwork.isRecycled) fallbackArtwork = artwork
         fallbackPlayerAction = openPlayerAction
         mainHandler.post {
             HyperLogger.safeRun("setOptionalPanelFallback") {
@@ -122,15 +145,46 @@ class MediaSessionTracker(
         }
     }
 
-    fun togglePlayPause(): Boolean {
-        val controller = selectedControllerRef?.get() ?: return false
-        return HyperLogger.safeRun("MediaSessionTracker.togglePlayPause") {
-            val state = controller.playbackState?.state ?: PlaybackState.STATE_NONE
+    /** Called for an active MiuiMediaHeaderView bind, and cleared on top-media removal. */
+    fun bindHeader(controller: MediaController?, media: MediaSnapshot?, durationMs: Long = 0L) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { HyperLogger.safeRun("bindHeader") { bindHeader(controller, media, durationMs) } }
+            return
+        }
+        headerController = controller
+        headerFallback = if (controller == null && media != null) {
+            val small = media.copy(artwork = media.artwork?.let(::downscaleBitmap))
+            // A header drawable can be the application icon. Only MediaMetadata
+            // ALBUM_ART / ART is eligible for a full-screen cover.
+            ImmersiveTrack(small, null, PlaybackTimeline(durationMs), keyFor(small, null))
+        } else null
+        updateControllers(activeSessions)
+    }
+
+    fun togglePlayPause() = perform(MediaCommand.TOGGLE)
+
+    fun perform(command: MediaCommand, positionMs: Long = 0L): Boolean {
+        val controller = selectedControllerRef?.get()
+        if (controller == null) {
+            return command != MediaCommand.SEEK && headerFallback != null &&
+                HyperLogger.safeRun("MiuiMediaHeader.click") { clickHeader(command) } == true
+        }
+        return HyperLogger.safeRun("MediaSessionTracker.perform") {
             val controls = controller.transportControls
-            if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) {
-                controls.pause()
-            } else {
-                controls.play()
+            when (command) {
+                MediaCommand.PREVIOUS -> controls.skipToPrevious()
+                MediaCommand.NEXT -> controls.skipToNext()
+                MediaCommand.TOGGLE -> {
+                    val state = controller.playbackState?.state
+                    if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) {
+                        controls.pause()
+                    } else controls.play()
+                }
+                MediaCommand.SEEK -> {
+                    val line = currentTrack?.timeline ?: return@safeRun false
+                    if (!line.canSeek) return@safeRun false
+                    controls.seekTo(positionMs.coerceIn(0L, line.durationMs))
+                }
             }
             true
         } ?: false
@@ -166,6 +220,10 @@ class MediaSessionTracker(
                     runCatching { entry.controller.unregisterCallback(entry.callback) }
                 }
                 trackedControllers.clear()
+                headerController = null
+                headerFallback = null
+                activeSessions = emptyList()
+                currentTrack = null
                 selectedToken = null
                 selectedControllerRef = null
             }
@@ -174,25 +232,35 @@ class MediaSessionTracker(
 
     private fun updateControllers(controllers: List<MediaController>) {
         val incomingTokens = LinkedHashSet<MediaSession.Token>()
-        for (controller in controllers) {
+        activeSessions = controllers
+        // Once the manager knows this token, its removal must win over a stale header.
+        if (headerController != null && controllers.any { it.sessionToken == headerController?.sessionToken }) {
+            headerController = null
+        }
+        val candidates = headerController?.let { controllers + it } ?: controllers
+        for (controller in candidates) {
             val token = controller.sessionToken ?: continue
             incomingTokens.add(token)
             if (!trackedControllers.containsKey(token)) {
                 val callback = object : MediaController.Callback() {
                     override fun onPlaybackStateChanged(state: PlaybackState?) {
                         HyperLogger.safeRun("MediaCallback.onPlaybackStateChanged") {
+                            trackedControllers[token]?.takeIf { it.callback === this }?.playback = state
                             publishBestSnapshot()
                         }
                     }
 
                     override fun onMetadataChanged(metadata: MediaMetadata?) {
                         HyperLogger.safeRun("MediaCallback.onMetadataChanged") {
+                            trackedControllers[token]?.takeIf { it.callback === this }?.metadata = metadata
                             publishBestSnapshot()
                         }
                     }
 
                     override fun onSessionDestroyed() {
                         HyperLogger.safeRun("MediaCallback.onSessionDestroyed") {
+                            if (headerController?.sessionToken == token) headerController = null
+                            activeSessions = activeSessions.filterNot { it.sessionToken == token }
                             trackedControllers.remove(token)?.let { removed ->
                                 runCatching { removed.controller.unregisterCallback(removed.callback) }
                             }
@@ -231,7 +299,7 @@ class MediaSessionTracker(
         if (chosen == null) {
             selectedToken = null
             selectedControllerRef = null
-            dispatchIfChanged(null)
+            dispatchTrack(headerFallback)
             return
         }
 
@@ -240,9 +308,10 @@ class MediaSessionTracker(
 
         val pkg = chosen.packageName.orEmpty()
         val appLabel = resolveAppLabel(pkg)
-        val metadata = runCatching { chosen.metadata }.getOrNull()
-        val state = runCatching { chosen.playbackState?.state ?: PlaybackState.STATE_NONE }
-            .getOrDefault(PlaybackState.STATE_NONE)
+        val entry = trackedControllers[chosen.sessionToken] ?: return
+        val metadata = entry.metadata
+        val playback = entry.playback
+        val state = playback?.state
 
         val rawTitle = metadata?.let {
             it.getText(MediaMetadata.METADATA_KEY_TITLE)
@@ -257,18 +326,32 @@ class MediaSessionTracker(
         }?.toString()?.trim().orEmpty()
         val subtitle = rawArtist.ifBlank { fallbackSubtitle.orEmpty() }.ifBlank { appLabel }
 
-        val rawArtwork = extractArtwork(metadata, pkg)
+        val album = albumCover(metadata)
+        val rawArtwork = extractArtwork(metadata, pkg, album)
         val isPlaying = state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
 
-        dispatchIfChanged(
-            MediaSnapshot(
-                packageName = pkg,
-                title = title,
-                subtitle = subtitle,
-                artwork = rawArtwork,
-                isPlaying = isPlaying
-            )
+        val snapshot = MediaSnapshot(pkg, title, subtitle, rawArtwork?.let(::downscaleBitmap), isPlaying)
+        val duration = (metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
+        val line = PlaybackTimeline(
+            durationMs = duration,
+            positionMs = (playback?.position ?: 0L).coerceAtLeast(0L),
+            updatedAtMs = playback?.lastPositionUpdateTime ?: 0L,
+            speed = if (state == PlaybackState.STATE_PLAYING) playback.playbackSpeed else 0f,
+            canSeek = duration > 0L && ((playback?.actions ?: 0L) and PlaybackState.ACTION_SEEK_TO) != 0L
         )
+        val id = metadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty()
+        val trackKey = "$pkg:$id:$title:$subtitle"
+        dispatchTrack(ImmersiveTrack(snapshot, album, line, "$trackKey:${album?.generationId}", trackKey))
+    }
+
+    private fun keyFor(s: MediaSnapshot, art: Bitmap?) =
+        "${s.packageName}:${s.title}:${s.subtitle}:${art?.generationId}"
+
+    private fun dispatchTrack(track: ImmersiveTrack?) {
+        if (currentTrack == track) return
+        currentTrack = track
+        dispatchIfChanged(track?.snapshot)
+        onTrackChanged(track)
     }
 
     private fun selectBestController(): MediaController? {
@@ -277,13 +360,11 @@ class MediaSessionTracker(
 
         for (entry in trackedControllers.values) {
             val controller = entry.controller
-            val state = runCatching { controller.playbackState?.state ?: PlaybackState.STATE_NONE }
-                .getOrDefault(PlaybackState.STATE_NONE)
-            when (state) {
+            when (entry.playback?.state) {
                 PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING -> return controller
                 PlaybackState.STATE_PAUSED -> {
                     val hasTitle = runCatching {
-                        val md = controller.metadata
+                        val md = entry.metadata
                         !md?.getText(MediaMetadata.METADATA_KEY_TITLE).isNullOrBlank() ||
                             !md?.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE).isNullOrBlank()
                     }.getOrDefault(false)
@@ -300,16 +381,23 @@ class MediaSessionTracker(
         return pausedCandidate
     }
 
-    private fun extractArtwork(metadata: MediaMetadata?, packageName: String): Bitmap? {
-        val fromMeta = runCatching {
-            metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-                ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
-                ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-        }.getOrNull()
+    private fun albumCover(metadata: MediaMetadata?): Bitmap? {
+        metadata ?: return null
+        val album = metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)?.takeUnless { it.isRecycled }
+        val art = metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)?.takeUnless { it.isRecycled }
+        if (album == null) return art
+        if (art == null) return album
+        return if (minOf(album.width, album.height) >= minOf(art.width, art.height)) album else art
+    }
 
-        if (fromMeta != null && !fromMeta.isRecycled) {
-            return downscaleBitmap(fromMeta)
+    // The compact pill still accepts display and package icons.
+    private fun extractArtwork(metadata: MediaMetadata?, packageName: String, album: Bitmap?): Bitmap? {
+        val displayIcon = metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)?.takeUnless { it.isRecycled }
+        if (album != null && (displayIcon == null ||
+                minOf(album.width, album.height) >= minOf(displayIcon.width, displayIcon.height))) {
+            return album
         }
+        if (displayIcon != null) return displayIcon
 
         val fb = fallbackArtwork
         if (fb != null && !fb.isRecycled) {

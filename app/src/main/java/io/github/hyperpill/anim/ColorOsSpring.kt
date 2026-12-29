@@ -291,6 +291,15 @@ object ColorOsSpring {
     fun mayPlayAppearWidth(inAod: Boolean, aodProgress: Float, msSinceAodExit: Long): Boolean =
         !isAodFxSuspended(inAod, aodProgress) && msSinceAodExit > AOD_EXIT_SETTLE_MS
 
+    // CapsuleToImmer / ImmerToCapsule, shortened for direct manipulation.
+    val IMMER_ENTER_PROGRESS = SpringSpec(bounce = 0.16f, response = 0.42f)
+    val IMMER_EXIT_PROGRESS = SpringSpec(bounce = 0.10f, response = 0.36f)
+    /** Critically damped: the panel is already dimming into Full AOD, so nothing may bounce. */
+    val IMMER_SLEEP_EXIT = SpringSpec(bounce = 0.0f, response = 0.26f)
+    val IMMER_ART_HERO = SpringSpec(bounce = 0.22f, response = 0.44f)
+    val IMMER_ART_PLAY_SCALE = SpringSpec(bounce = 0.24f, response = 0.36f)
+    val IMMER_SCRUB_FOLLOW = SpringSpec(bounce = 0.00f, response = 0.14f)
+
     // ColorOS 17 Container Morphing Presets (`ExtStateAnimParams`)
     /** `k = 194.96, ζ = 0.70` — Pill ↔ Stack container width morph. */
     val MORPH_WIDTH: SpringSpec = SpringSpec(bounce = 0.30f, response = 0.45f)

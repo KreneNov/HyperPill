@@ -38,6 +38,10 @@ import androidx.dynamicanimation.animation.SpringForce
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
+import io.github.hyperpill.BuildConfig
+import io.github.hyperpill.anim.ImmersiveLayoutSpec
+import io.github.hyperpill.anim.ImmersiveMediaController
+import io.github.hyperpill.anim.MediaBox
 import io.github.hyperpill.anim.MorphCardInput
 import io.github.hyperpill.anim.PillStackMorphController
 import io.github.hyperpill.config.HyperPillConfig
@@ -47,6 +51,7 @@ import io.github.hyperpill.focus.AppNotificationExtractor
 import io.github.hyperpill.focus.FocusNotificationExtractor
 import io.github.hyperpill.media.MediaSessionTracker
 import io.github.hyperpill.model.DeviceScreenMetrics
+import io.github.hyperpill.model.MediaSnapshot
 import io.github.hyperpill.model.PillCard
 import io.github.hyperpill.model.PillConstants
 import io.github.hyperpill.model.PillPlacementResolver
@@ -54,6 +59,7 @@ import io.github.hyperpill.model.PillPlacementResult
 import io.github.hyperpill.model.PillRuntimeState
 import io.github.hyperpill.ui.AccentColorExtractor
 import io.github.hyperpill.ui.HyperPillView
+import io.github.hyperpill.ui.ImmersiveMediaOverlayView
 import io.github.hyperpill.util.HyperLogger
 import io.github.hyperpill.util.PerfWatch
 import java.lang.ref.WeakReference
@@ -63,7 +69,7 @@ import java.util.WeakHashMap
 import kotlin.math.abs
 
 /**
- * Coordinates event-driven HyperOS SystemUI hooks (v3.1.0).
+ * Coordinates event-driven HyperOS SystemUI hooks (v3.2.0).
  *
  * Key invariants enforced:
  * 1. Zero hot-path hooks (ViewState.applyToView completely removed) and zero reflection /
@@ -118,6 +124,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         }
     }
 
+    private var immersiveRef: WeakReference<ImmersiveMediaOverlayView>? = null
     private var pillViewRef: WeakReference<HyperPillView>? = null
     private var keyguardRootRef: WeakReference<ViewGroup>? = null
     private var windowRootRef: WeakReference<ViewGroup>? = null
@@ -337,6 +344,11 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                 state.displayState = nextState
                 val nextOff = (nextState == Display.STATE_OFF)
                 state.isDisplayOff = nextOff
+                when (nextState) {
+                    Display.STATE_ON -> Unit
+                    Display.STATE_DOZE -> collapseImmersiveForSleep()
+                    else -> dismissImmersiveImmediately()
+                }
                 if (!nextOff) {
                     state.wakeDisplayGraceUntilMs = 0L
                     mainHandler.removeCallbacks(delayedWakeDisplayGraceExpiry)
@@ -650,6 +662,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     private val tempTouchRect = Rect()
 
     private val pillCallbacks = object : HyperPillView.Callbacks {
+        override fun onMediaArtworkTap() {
+            HyperLogger.safeRun("openImmersive") { openImmersive() }
+        }
+
         override fun onPlayPauseClicked() {
             HyperLogger.safeRun("onPlayPauseClicked") {
                 val handled = mediaTracker?.togglePlayPause() ?: false
@@ -818,7 +834,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         installFocusNotificationHooks()
         installOptionalMediaControlPanelHooks()
 
-        HyperLogger.i("All HyperPill v3.1.0 event-driven hooks installed successfully")
+        HyperLogger.i("All HyperPill v${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE}) event-driven hooks installed successfully")
     }
 
     private fun ensureConfigReceiverRegistered(context: Context) {
@@ -858,6 +874,9 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
 
     private fun applyLiveConfig(config: HyperPillConfig, triggerRender: Boolean = true) {
         val safe = config.sanitized()
+        if (!safe.immersiveMediaEnabled || safe.pillMaxWidthDp != activeConfig.pillMaxWidthDp ||
+            safe.pillHeightDp != activeConfig.pillHeightDp || safe.verticalLiftPx != activeConfig.verticalLiftPx
+        ) dismissImmersiveImmediately()
         activeConfig = safe
         state.showOnFullAod = safe.showOnFullAod
         state.clockDepthAlphaPercent = safe.clockDepthAlphaPercent
@@ -865,11 +884,12 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
 
         (pillViewRef?.get() ?: keyguardRootRef?.get())?.let { refreshPlacement(it.context, it) }
         pillViewRef?.get()?.applyConfig(safe)
+        immersiveRef?.get()?.applyConfig(safe)
         val spot = if (screenMetrics == null) "pending" else "${placement.resolvedMode.prefValue}@${placement.targetBottomPx}"
 
         HyperLogger.i(
             "config applied: h=${safe.pillHeightDp} w=${safe.pillMaxWidthDp} lift=${safe.verticalLiftPx} place=$spot " +
-                "glass=${safe.liquidGlassEnabled} sheen=${safe.edgeSheenEnabled} eq=${safe.miniEqualizerEnabled} " +
+                "glass=${safe.liquidGlassEnabled} hyperGlass=${safe.useHyperGlass} sheen=${safe.edgeSheenEnabled} eq=${safe.miniEqualizerEnabled} " +
                 "tint=${safe.ambientTintEnabled}/${safe.ambientTintStrengthPercent} " +
                 "blur=${safe.backgroundBlurRadiusPx} depth=${safe.clockDepthAlphaPercent} " +
                 "aod=${safe.showOnFullAod}/${safe.aodAlphaPercent} collapse=${safe.alwaysCollapseOnLock}"
@@ -889,6 +909,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     }
 
     private fun activateFallbackMode(reason: String) {
+        dismissImmersiveImmediately()
         state.coreHooksFailed = true
         state.syntheticLowPriorityCollapseActive = false
         state.syntheticSwipeCollapseActive = false
@@ -980,6 +1001,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                             applyPillZOrder(pill, null, null, attachedToWindowParent = false)
                             pill.bringToFront()
                         } else if (windowParent != null && pill.parent === windowParent) {
+                            if (windowRootRef?.get() !== windowParent) detachImmersive()
                             windowRootRef = WeakReference(windowParent)
                             if (sharedNotif != null) sharedNotifContainerRef = WeakReference(sharedNotif)
                             if (controlCenter != null) controlCenterContainerRef = WeakReference(controlCenter)
@@ -1786,6 +1808,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                         val prevBarState = lastObservedBarState
                         val nextState = param.args[0] as Int
                         lastObservedBarState = nextState
+                        if (nextState != PillConstants.BAR_STATE_KEYGUARD) dismissImmersiveImmediately()
                         state.barState = nextState
                         if (nextState != PillConstants.BAR_STATE_SHADE) {
                             cancelUnlockReleaseHold("barState=$nextState")
@@ -1895,6 +1918,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                         ccDelegateRef = WeakReference(param.thisObject)
                         val visible = param.args[0] as Boolean
                         state.ccDelegateVisible = visible
+                        if (state.isControlCenterVisible) dismissImmersiveImmediately()
                         if (visible) {
                             lastNsslUserTouchMs = 0L
                             isNsslTouchActive = false
@@ -1926,6 +1950,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                         ccDelegateRef = WeakReference(param.thisObject)
                         val appear = param.args[0] as Boolean
                         state.ccDelegateAppear = appear
+                        if (state.isControlCenterVisible) dismissImmersiveImmediately()
                         if (appear) {
                             lastNsslUserTouchMs = 0L
                             isNsslTouchActive = false
@@ -1957,6 +1982,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                         ccDelegateRef = WeakReference(param.thisObject)
                         val expansion = param.args[0] as Float
                         state.ccDelegateExpansion = expansion
+                        if (state.isControlCenterVisible) dismissImmersiveImmediately()
                         if (expansion > PillConstants.CC_OPEN_THRESHOLD && Looper.myLooper() == Looper.getMainLooper()) {
                             abortMorphTransition(
                                 restoreCardTransforms = !state.preferredLockscreenCollapsed,
@@ -1980,6 +2006,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                         ccDelegateRef = WeakReference(param.thisObject)
                         val ratio = param.args[0] as Float
                         state.ccDelegateBlurRatio = ratio
+                        if (state.isControlCenterVisible) dismissImmersiveImmediately()
                         if (ratio > PillConstants.CC_OPEN_THRESHOLD && Looper.myLooper() == Looper.getMainLooper()) {
                             abortMorphTransition(
                                 restoreCardTransforms = !state.preferredLockscreenCollapsed,
@@ -2117,6 +2144,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                             val panelCtrl = param.args[0] ?: return@safeRun
                             if (panelControllerRef?.get() !== panelCtrl) panelControllerRef = WeakReference(panelCtrl)
                             if (isDispatchingClockStretch) return@safeRun
+                            if (immersiveHoldsClock()) {
+                                param.args[1] = true
+                                return@safeRun
+                            }
                             if (morphClockStretchOverride != null) {
                                 param.args[1] = if (morphClockStretchOverride == true) false else state.hasAnyLockscreenContent
                                 return@safeRun
@@ -2140,6 +2171,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         HyperLogger.safeRun("AnimationHelper.doAnimationToNotification.before") {
                             if (isDispatchingClockStretch) return@safeRun
+                            if (immersiveHoldsClock()) {
+                                param.args[0] = true
+                                return@safeRun
+                            }
                             if (morphClockStretchOverride != null) {
                                 param.args[0] = if (morphClockStretchOverride == true) false else state.hasAnyLockscreenContent
                                 return@safeRun
@@ -2380,8 +2415,12 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         }
     }
 
+    /** Asleep, the clock already stretches for AOD behind the closing overlay. */
+    private fun immersiveHoldsClock() = immersiveRef?.get()?.let { it.active && !it.fallingAsleep } == true
+
     private fun shouldStretchClockEffective(nowMs: Long = SystemClock.uptimeMillis()): Boolean =
-        morphClockStretchOverride ?: state.shouldStretchLockscreenClock(nowMs)
+        !immersiveHoldsClock() &&
+            (morphClockStretchOverride ?: state.shouldStretchLockscreenClock(nowMs))
 
     private fun resetMorphClockScrubState() {
         clockHandoff.clear()
@@ -2892,6 +2931,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         HyperLogger.safeRun("SBKVM.onDozingChanged.after") {
                             val dozing = param.args[0] as? Boolean ?: false
+                            if (dozing) collapseImmersiveForSleep()
                             if (!dozing) {
                                 handleWakeSignal(
                                     reason = "onDozingChanged(false)",
@@ -3027,6 +3067,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     }
 
     private fun reconcileStateForBouncer(reason: String, bouncerShowing: Boolean) {
+        if (bouncerShowing) dismissImmersiveImmediately()
         if (state.coreHooksFailed) return
         val now = SystemClock.uptimeMillis()
         bouncerDismissGraceUntilMs = maxOf(
@@ -3193,6 +3234,19 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         }
 
         refl.miuiMediaNotifCtrlClass?.let { mediaCtrlClass ->
+            refl.mediaDataClass?.let { dataClass ->
+                hookMethodSafe(
+                    mediaCtrlClass, "access\$setTopMediaData", arrayOf(mediaCtrlClass, dataClass),
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            HyperLogger.safeRun("MiuiMedia.clearTop") {
+                                val data = param.args[1]
+                                if (data == null || !refl.mediaActive(data)) mediaTracker?.bindHeader(null, null)
+                            }
+                        }
+                    }
+                )
+            }
             hookMethodSafe(
                 mediaCtrlClass,
                 "setVisibility",
@@ -3224,6 +3278,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                             }
                             state.isInFullAod = nextFullAod
                             if (nextFullAod) {
+                                collapseImmersiveForSleep()
                                 mainHandler.removeCallbacks(delayedAodHandoffCheck)
                                 abortMorphTransition(
                                     restoreCardTransforms = !state.preferredLockscreenCollapsed,
@@ -3249,6 +3304,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             if (isApplyingCardSuppression) return
                             HyperLogger.safeRun("MiuiMediaViewCtrl.bindMediaData.after") {
+                                bindNativeMedia(param.thisObject, param.args[0])
                                 syncLockscreenCardsSuppression(SystemClock.uptimeMillis(), forceMediaScan = false)
                             }
                         }
@@ -3889,6 +3945,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
      * must be aborted first, so it can put its rows back before the Pill changes look.
      */
     private fun syncPillAodVisualMode(nowMs: Long) {
+        if (state.isInAodVisualMode) collapseImmersiveForSleep()
         if (morphController.isActive) return
         val apply = {
             pillViewRef?.get()?.setAodVisualMode(
@@ -4741,6 +4798,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             userLiftPx = activeConfig.verticalLiftPx.toFloat()
         )
         if (next == placement) return
+        dismissImmersiveImmediately()
         placement = next
         morphController.placement = next
         // The clock and the diagnostics must not keep using the old spot until the next clamp.
@@ -4779,6 +4837,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             abortMorphTransition(restoreCardTransforms = true, reason = "displayConfigurationChanged")
         }
         if (densityChanged) {
+            detachImmersive()
             pill.cancelAnimations()
             (pill.parent as? ViewGroup)?.removeView(pill)
             pillViewRef = null
@@ -4804,6 +4863,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
 
         val windowParent = keyguardRoot.parent as? ViewGroup
         if (windowParent != null) {
+            if (windowRootRef?.get() !== windowParent) detachImmersive()
             windowRootRef = WeakReference(windowParent)
             cacheAodViews(windowParent)
         }
@@ -5010,6 +5070,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                 HyperLogger.i("Skipping detachPill for stale root (current keyguardRoot already active)")
                 return@safeRun
             }
+            detachImmersive()
             unregisterConfigReceiver()
             cancelPendingRunnables()
             abortMorphTransition(restoreCardTransforms = true, reason = "detachPill")
@@ -6007,6 +6068,145 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     // -------------------------------------------------------------------------
     // State Synchronization & Coalesced Event-Driven Rendering
     // -------------------------------------------------------------------------
+    private fun bindNativeMedia(owner: Any, data: Any?) {
+        val ctx = windowRootRef?.get()?.context ?: keyguardRootRef?.get()?.context ?: return
+        ensureMediaTrackerStarted(ctx)
+        if (data == null || !refl.mediaActive(data)) {
+            mediaTracker?.bindHeader(null, null)
+            return
+        }
+        val controller = refl.headerController(owner, data, ctx)
+        if (controller != null) {
+            mediaTracker?.bindHeader(controller, null)
+            return
+        }
+        val title = refl.getMediaDataSong(data).orEmpty()
+        val pkg = refl.mediaPackage(data).orEmpty()
+        val artwork = (refl.getMediaDataArtworkIcon(data)?.loadDrawable(ctx) as? BitmapDrawable)
+            ?.bitmap?.takeUnless { it.isRecycled }
+        val snapshot = if (title.isBlank() || pkg.isBlank()) null else MediaSnapshot(
+            pkg, title, refl.getMediaDataArtist(data).orEmpty(), artwork, refl.mediaPlaying(data)
+        )
+        mediaTracker?.bindHeader(null, snapshot, refl.mediaDuration(data))
+    }
+
+    /** [asleep] ignores the sleep signals themselves: the overlay is on its way out because of them. */
+    private fun immersiveAllowed(asleep: Boolean) = !ImmersiveMediaController.mustDismiss(
+        onKeyguard = state.barState == PillConstants.BAR_STATE_KEYGUARD && !state.goingToFullShade &&
+            state.preferredLockscreenCollapsed && !morphController.isActive,
+        screenOn = !state.isDisplayOff && if (asleep) {
+            ImmersiveMediaController.collapsesOnSleep(activeConfig.showOnFullAod, state.displayState)
+        } else {
+            state.isDeviceInteractive && !state.isGoingToSleep &&
+                state.displayState != Display.STATE_DOZE && state.displayState != Display.STATE_DOZE_SUSPEND
+        },
+        inAod = !asleep && state.isInAodVisualMode,
+        bouncer = state.isBouncerShowing,
+        controlCenter = state.isControlCenterVisible,
+        hasActiveMedia = state.hasActiveMedia,
+        enabled = activeConfig.immersiveMediaEnabled && !state.coreHooksFailed
+    )
+
+    private fun openImmersive() {
+        if (!immersiveAllowed(asleep = false) || !state.shouldShowPill()) return
+        val pill = pillViewRef?.get() ?: return
+        val root = windowRootRef?.get() ?: return
+        val metrics = screenMetrics ?: return
+        val track = mediaTracker?.currentTrack ?: return
+        val art = pill.mediaArtworkBounds() ?: return
+        if (!pill.getScreenBounds(tempTouchRect)) return
+        val bounds = with(tempTouchRect) { MediaBox(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat()) }
+        val shortcuts = metrics.shortcutHeightPx.takeIf { it > 0 }?.toFloat()
+            ?: PillPlacementResolver.SHORTCUT_AREA_DP * metrics.density
+        val layout = ImmersiveLayoutSpec(
+            metrics.screenWidthPx, metrics.screenHeightPx, metrics.density, bounds, art,
+            placement.safeFodExclusionRect,
+            metrics.screenHeightPx - maxOf(shortcuts, metrics.bottomInsetPx + 48f * metrics.density),
+            root.rootWindowInsets?.displayCutout?.safeInsetTop?.toFloat() ?: 0f
+        )
+        if (layout.unit <= 0f) return
+        val overlay = immersiveRef?.get() ?: ImmersiveMediaOverlayView(
+            root.context, ::immersiveAllowed, ::retireImmersive, ::scheduleRender
+        ) { cmd, ms ->
+            mediaTracker?.perform(cmd, ms) == true
+        }.also { immersiveRef = WeakReference(it) }
+        if (overlay.active) return
+        fun systemView(name: String): View? {
+            val id = root.resources.getIdentifier(name, "id", PillConstants.TARGET_PACKAGE)
+            return if (id == 0) null else root.findViewById(id)
+        }
+        // legacy_window_root on houji: keyguard_root (clock + bottom area),
+        // shared_notification_container (NSSL), pill, ... bouncer, CC, AOD.
+        // Gxzw has its own window. Keep equal-Z sibling order, including after reinflation.
+        val shared = sharedNotifContainerRef?.get()
+        val index = maxOf(root.indexOfChild(pill), root.indexOfChild(shared)) + 1
+        if (index == 0) return
+        val ceiling = listOfNotNull(
+            systemView("keyguard_bouncer_container"), controlCenterContainerRef?.get(),
+            aodRootViewRef?.get(), systemView("keyguard_bottom_area"), systemView("keyguard_shortcut_container")
+        ).filter { it.parent === root }
+        val z = maxOf(if (pill.parent === root) pill.z else 0f, shared?.z ?: 0f)
+        if (ceiling.any { it.z < z || (it.z == z && root.indexOfChild(it) < index) }) return
+        if (overlay.parent !== root || root.indexOfChild(overlay) != index) {
+            (overlay.parent as? ViewGroup)?.removeView(overlay)
+            val match = ViewGroup.LayoutParams.MATCH_PARENT
+            val params = if (root is FrameLayout) FrameLayout.LayoutParams(match, match)
+                else ViewGroup.LayoutParams(match, match)
+            root.addView(overlay, maxOf(root.indexOfChild(pill), root.indexOfChild(shared)) + 1, params)
+        }
+        overlay.translationZ = z
+        fun covered(view: View?): Boolean {
+            var parent = view ?: return true
+            while (parent.parent !== root) parent = parent.parent as? View ?: return true
+            return parent.z < z || (parent.z == z && root.indexOfChild(parent) < root.indexOfChild(overlay))
+        }
+        val shortcut = systemView("keyguard_shortcut_container")?.takeIf { covered(it) }
+        val node = shortcut?.let {
+            runCatching { XposedHelpers.getObjectField(it, "mRenderNode") as? android.graphics.RenderNode }.getOrNull()
+        }
+        if (HyperLogger.safeRun("ImmersiveMedia.show") {
+                overlay.applyConfig(activeConfig)
+                overlay.show(pill, layout, track, covered(resolveClockContainerView()), shortcut, node)
+                syncClockStretchState(SystemClock.uptimeMillis(), immediate = true)
+            } == null
+        ) overlay.dismissImmediately()
+    }
+
+    /** Called by every sleep signal, in whatever order HyperOS sends them. Only the first one counts. */
+    private fun collapseImmersiveForSleep() {
+        val overlay = immersiveRef?.get() ?: return
+        val collapse = {
+            if (overlay.active && !overlay.fallingAsleep) {
+                if (immersiveAllowed(asleep = true) && refl.isFullAodEnabled(overlay.context)) {
+                    overlay.collapseImmersive(fast = true)
+                } else {
+                    overlay.dismissImmediately()
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) collapse()
+        else mainHandler.post { HyperLogger.safeRun("collapseImmersiveForSleep") { collapse() } }
+    }
+
+    /** The overlay may not stay. A sleep noticed by polling still gets the animated exit. */
+    private fun retireImmersive() {
+        val asleep = immersiveRef?.get()?.fallingAsleep == true
+        if (state.isInAodVisualMode && !asleep) collapseImmersiveForSleep() else dismissImmersiveImmediately()
+    }
+
+    private fun dismissImmersiveImmediately() {
+        val overlay = immersiveRef?.get() ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) overlay.dismissImmediately()
+        else mainHandler.post { overlay.dismissImmediately() }
+    }
+
+    private fun detachImmersive() {
+        val overlay = immersiveRef?.get() ?: return
+        overlay.dismissImmediately()
+        (overlay.parent as? ViewGroup)?.removeView(overlay)
+        immersiveRef = null
+    }
+
     private fun ensureMediaTrackerStarted(context: Context) {
         val appCtx = context.applicationContext ?: context
         if (powerManager == null) {
@@ -6024,7 +6224,12 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             }
         }
         if (mediaTracker != null) return
-        mediaTracker = MediaSessionTracker(context) { snapshot ->
+        mediaTracker = MediaSessionTracker(context, onTrackChanged = { track ->
+            if (track == null) dismissImmersiveImmediately() else immersiveRef?.get()?.bind(track)
+        }, clickHeader = { command ->
+            val header = findOrGetMiMediaContainerView(forceScan = true)
+            header != null && refl.clickHeaderAction(header, command)
+        }) { snapshot ->
             state.media = snapshot
             state.clearStaleUserSelection(morphController.isActive)
             scheduleRender()
@@ -6605,6 +6810,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     }
 
     private fun handleEnterUnlockedShade(reason: String, fromBarState: Int, resetOwnScrollIfNeeded: Boolean) {
+        dismissImmersiveImmediately()
         // Read before the flags below are reset: this is what the user was looking at.
         val wasInPill = state.preferredLockscreenCollapsed && (
             state.isContainerInNumberState ||
@@ -6696,6 +6902,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     }
 
     private fun handleEnterLockscreenOrSleep(reason: String, isSleepEvent: Boolean) {
+        if (isSleepEvent) collapseImmersiveForSleep()
         cancelUnlockReleaseHold(reason)
         val now = SystemClock.uptimeMillis()
         if (isSleepEvent &&
@@ -7609,6 +7816,10 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             }
 
             val shouldShow = state.shouldShowPill(now)
+            immersiveRef?.get()?.takeIf { it.active }?.let {
+                if (!shouldShow) dismissImmersiveImmediately()
+                else if (!immersiveAllowed(it.fallingAsleep)) retireImmersive()
+            }
             val hideImmediately = !shouldShow && state.shouldHideImmediately(now)
 
             val pill = pillViewRef?.get()
@@ -7623,7 +7834,12 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                 } else {
                     state.clearStaleUserSelection(morphController.isActive)
                     val cards = state.buildCarouselCards()
-                    val (activeIdx, _) = state.resolveActiveCard(cards)
+                    // Keep the return slot on media. A notification promoted during fullscreen
+                    // retains its selection and is rendered normally once the handoff finishes.
+                    val (selectedIdx, _) = state.resolveActiveCard(cards)
+                    val activeIdx = if (immersiveRef?.get()?.active == true) {
+                        cards.indexOfFirst { it is PillCard.Media }.takeIf { it >= 0 } ?: selectedIdx
+                    } else selectedIdx
                     val carouselFromRight = state.lastCarouselFromRight
                     val isWallpaperLight = state.isColorLight
                     val liveAlpha = state.liveAlpha

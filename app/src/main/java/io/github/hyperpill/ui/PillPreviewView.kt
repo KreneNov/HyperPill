@@ -2,17 +2,18 @@ package io.github.hyperpill.ui
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.DashPathEffect
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Outline
 import android.graphics.Paint
-import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -22,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.github.hyperpill.R
 import io.github.hyperpill.config.HyperPillConfig
 import kotlin.math.roundToInt
 
@@ -37,12 +39,9 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
     private fun dpInt(v: Float): Int = (v * density).roundToInt()
 
     private val titleTypeface = Typeface.create(Typeface.DEFAULT, 600, false)
-    private val sampleArtwork: Bitmap = createSampleArtwork()
-    private val sampleAccentColor: Int = AccentColorExtractor.extractAccentColor(
-        cacheKey = "preview:midnight_city",
-        bitmap = sampleArtwork
-    ).takeIf { it != Color.TRANSPARENT } ?: Color.rgb(102, 126, 255)
-    private val sampleEqColor: Int = AccentColorExtractor.toBrightEqualizerColor(sampleAccentColor)
+    private val sampleArtwork: Bitmap = loadPreviewArtwork() ?: createSampleArtwork()
+    private val sampleAccentColor = Color.LTGRAY
+    private val sampleEqColor = Color.WHITE
 
     private var currentConfig: HyperPillConfig = HyperPillConfig.DEFAULT
     private var isAodPreview: Boolean = false
@@ -64,17 +63,10 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
     private val playPauseButton: ImageView
     private val playPauseDrawable = PlayPauseIconDrawable(showingPause = true)
 
-    // Paints for ambient lockscreen stage + UDFPS safety boundary + fingerprint ring
+    // Neutral lockscreen and UDFPS ring
     private val stageRect = RectF()
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val haloBluePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val haloVioletPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val safetyLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = dp(1f)
-        color = Color.argb(68, 91, 155, 255)
-        pathEffect = DashPathEffect(floatArrayOf(dp(5f), dp(4f)), 0f)
-    }
+    private val aodPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
     private val udfpsOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(1.4f)
@@ -83,11 +75,10 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
     private val udfpsInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(1f)
-        color = Color.argb(72, 160, 195, 255)
+        color = Color.argb(90, 255, 255, 255)
     }
-    private val udfpsGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val udfpsLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(105, 200, 212, 235)
+        color = Color.argb(140, 255, 255, 255)
         textSize = dp(9.5f)
         textAlign = Paint.Align.CENTER
         letterSpacing = 0.08f
@@ -103,16 +94,10 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
                 outline.setRoundRect(0, 0, view.width, view.height, dp(16f))
             }
         }
-        background = GradientDrawable().apply {
-            cornerRadius = dp(16f)
-            setColor(Color.parseColor("#0F131C"))
-            setStroke(dpInt(1f).coerceAtLeast(1), Color.argb(26, 255, 255, 255))
-        }
-
         // Subtle lockscreen clock preview at top (reflects clockDepthAlphaPercent)
         clockView = TextView(context).apply {
             text = "09:41"
-            setTextColor(Color.argb(220, 240, 245, 255))
+            setTextColor(Color.argb(235, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, 32f)
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
             letterSpacing = 0.02f
@@ -128,8 +113,8 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
 
         // Hint shown when previewing Full AOD while showOnFullAod == false
         aodHiddenHintView = TextView(context).apply {
-            text = "Đã ẩn trên Full AOD"
-            setTextColor(Color.argb(150, 175, 188, 214))
+            text = context.getString(R.string.preview_aod_hidden)
+            setTextColor(Color.argb(175, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f)
             gravity = Gravity.CENTER
             visibility = View.GONE
@@ -153,6 +138,7 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
             }
         }
         glassBg = GlassPillBackgroundDrawable(dp(0.85f), blurEnabled = true)
+        glassBg.colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
         glassBg.setAmbientTintColor(sampleAccentColor, animate = false)
         pillCapsule.background = glassBg
 
@@ -164,7 +150,7 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
 
         artworkView = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setImageDrawable(RoundedRectBitmapDrawable(sampleArtwork, dp(9f), dp(0.75f)))
+            setImageDrawable(RoundedRectBitmapDrawable(sampleArtwork, dp(8f), dp(0.75f)))
         }
         contentRow.addView(
             artworkView,
@@ -178,7 +164,7 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
             gravity = Gravity.CENTER_VERTICAL
         }
         titleView = TextView(context).apply {
-            text = "Midnight City"
+            text = "HyperPill"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
             typeface = titleTypeface
@@ -188,12 +174,11 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
             ellipsize = TextUtils.TruncateAt.END
         }
         subtitleView = TextView(context).apply {
-            text = "M83 • Hurry Up"
+            text = "Krene • by Khánh"
             setTextColor(Color.argb(199, 255, 255, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.2f)
             includeFontPadding = false
             maxLines = 1
-            isSingleLine = true
+            setAutoSizeTextTypeUniformWithConfiguration(8, 11, 1, TypedValue.COMPLEX_UNIT_DIP)
             ellipsize = TextUtils.TruncateAt.END
         }
         textCol.addView(
@@ -256,82 +241,30 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w <= 0 || h <= 0) return
         stageRect.set(0f, 0f, w.toFloat(), h.toFloat())
-        updateBackdropShaders(w.toFloat(), h.toFloat())
+        updateBackdrop()
         updateCapsuleWidthConstraint(w)
     }
 
-    private fun updateBackdropShaders(w: Float, h: Float) {
+    private fun updateBackdrop() {
+        val blur = currentConfig.backgroundBlurRadiusPx.toFloat() / HyperPillConfig.MAX_BACKGROUND_BLUR_RADIUS_PX
+        val light = 112 - (blur * 32f).roundToInt()
         bgPaint.shader = LinearGradient(
-            0f, 0f, w * 0.4f, h,
-            intArrayOf(
-                Color.parseColor("#131A2D"),
-                Color.parseColor("#0D111C"),
-                Color.parseColor("#161229")
-            ),
-            floatArrayOf(0f, 0.55f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        val blurRatio = (currentConfig.backgroundBlurRadiusPx / HyperPillConfig.MAX_BACKGROUND_BLUR_RADIUS_PX.toFloat())
-            .coerceIn(0f, 1f)
-        val blueAlpha = (42 + blurRatio * 48).roundToInt().coerceIn(0, 110)
-        val violetAlpha = (32 + blurRatio * 42).roundToInt().coerceIn(0, 96)
-        haloBluePaint.shader = RadialGradient(
-            w * 0.30f, h * 0.58f, maxOf(w * 0.48f, h * 0.62f),
-            intArrayOf(Color.argb(blueAlpha, 91, 155, 255), Color.TRANSPARENT),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        haloVioletPaint.shader = RadialGradient(
-            w * 0.72f, h * 0.46f, maxOf(w * 0.42f, h * 0.55f),
-            intArrayOf(Color.argb(violetAlpha, 142, 123, 255), Color.TRANSPARENT),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        val udfpsCx = w * 0.5f
-        val udfpsCy = h - dp(29f)
-        udfpsGlowPaint.shader = RadialGradient(
-            udfpsCx, udfpsCy, dp(28f),
-            intArrayOf(Color.argb(38, 130, 175, 255), Color.TRANSPARENT),
-            null,
-            Shader.TileMode.CLAMP
+            0f, 0f, width * 0.45f, height.toFloat(),
+            Color.rgb(light, light, light), Color.rgb(28, 28, 28), Shader.TileMode.CLAMP
         )
     }
 
     override fun onDraw(canvas: Canvas) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-
+        super.onDraw(canvas)
         val corner = dp(16f)
-        if (isAodPreview) {
-            bgPaint.shader = null
-            bgPaint.color = Color.parseColor("#050608")
-            canvas.drawRoundRect(stageRect, corner, corner, bgPaint)
-        } else {
-            if (bgPaint.shader == null) {
-                updateBackdropShaders(w, h)
-            }
-            canvas.drawRoundRect(stageRect, corner, corner, bgPaint)
-            canvas.drawRoundRect(stageRect, corner, corner, haloBluePaint)
-            canvas.drawRoundRect(stageRect, corner, corner, haloVioletPaint)
-        }
-
-        // Hard safety line representing MAX_PILL_SCREEN_BOTTOM (2230px)
-        val safetyY = h - dp(61f)
-        canvas.drawLine(dp(24f), safetyY, w - dp(24f), safetyY, safetyLinePaint)
-
-        // Simulated UDFPS fingerprint sensor ring
-        val cx = w * 0.5f
+        canvas.drawRoundRect(stageRect, corner, corner, if (isAodPreview) aodPaint else bgPaint)
+        val cx = width * 0.5f
+        val h = height.toFloat()
         val cy = h - dp(29f)
-        if (!isAodPreview) {
-            canvas.drawCircle(cx, cy, dp(26f), udfpsGlowPaint)
-        }
         canvas.drawCircle(cx, cy, dp(16.5f), udfpsOuterPaint)
         canvas.drawCircle(cx, cy, dp(10.5f), udfpsInnerPaint)
         canvas.drawCircle(cx, cy, dp(4.5f), udfpsInnerPaint)
         canvas.drawText("UDFPS", cx, h - dp(5f), udfpsLabelPaint)
-
-        super.onDraw(canvas)
     }
 
     private fun updateCapsuleWidthConstraint(stageWidthPx: Int) {
@@ -349,6 +282,7 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
 
     fun applyPreviewState(config: HyperPillConfig, inAod: Boolean) {
         val safe = config.sanitized()
+        val blurChanged = currentConfig.backgroundBlurRadiusPx != safe.backgroundBlurRadiusPx
         currentConfig = safe
         isAodPreview = inAod
 
@@ -358,7 +292,8 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
             edgeSheenEnabled = safe.edgeSheenEnabled,
             ambientTintEnabled = safe.ambientTintEnabled,
             tintMaxAlpha = safe.tintMaxAlpha,
-            blurEnabled = effectiveBlurActive
+            blurEnabled = effectiveBlurActive,
+            hyperGlass = safe.useHyperGlass
         )
         glassBg.setAodProgress(if (inAod) 1f else 0f)
 
@@ -382,7 +317,7 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
 
         if (width > 0) {
             updateCapsuleWidthConstraint(width)
-            updateBackdropShaders(width.toFloat(), height.toFloat())
+            if (blurChanged) updateBackdrop()
         } else {
             val lp = pillCapsule.layoutParams as? LayoutParams
             if (lp != null) {
@@ -480,36 +415,49 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
         applyCapsuleVerticalLift(currentConfig)
     }
 
+    /** Crops once at thumbnail size, so the full-resolution source never stays in memory. */
+    private fun loadPreviewArtwork(): Bitmap? = runCatching {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeResource(resources, R.drawable.preview_album_art, options)
+        val target = dpInt(MAX_ARTWORK_DP)
+        val side = artworkCropSide(options.outWidth, options.outHeight)
+        options.inJustDecodeBounds = false
+        options.inScaled = false
+        while (side / (options.inSampleSize.coerceAtLeast(1) * 2) >= target) {
+            options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+        }
+        val source = BitmapFactory.decodeResource(resources, R.drawable.preview_album_art, options)
+        val crop = artworkCropSide(source.width, source.height)
+        val left = ((source.width - crop) * ARTWORK_FOCUS_X).roundToInt()
+        val top = ((source.height - crop) * ARTWORK_FOCUS_Y).roundToInt()
+        Bitmap.createBitmap(target, target, Bitmap.Config.ARGB_8888).also {
+            Canvas(it).drawBitmap(
+                source, Rect(left, top, left + crop, top + crop), Rect(0, 0, target, target),
+                Paint(Paint.FILTER_BITMAP_FLAG)
+            )
+            source.recycle()
+        }
+    }.getOrNull()
+
+    private fun artworkCropSide(width: Int, height: Int) = (minOf(width, height) * ARTWORK_ZOOM).roundToInt()
+
     private fun createSampleArtwork(): Bitmap {
         val size = 96
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.shader = LinearGradient(
-            0f, 0f, size.toFloat(), size.toFloat(),
-            intArrayOf(
-                Color.rgb(66, 134, 244),
-                Color.rgb(122, 92, 255),
-                Color.rgb(255, 102, 163)
-            ),
-            floatArrayOf(0f, 0.55f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        c.drawRect(0f, 0f, size.toFloat(), size.toFloat(), p)
-
-        p.shader = RadialGradient(
-            size * 0.3f, size * 0.25f, size * 0.55f,
-            intArrayOf(Color.argb(145, 255, 255, 255), Color.TRANSPARENT),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        c.drawCircle(size * 0.3f, size * 0.25f, size * 0.55f, p)
-
-        p.shader = null
-        p.color = Color.argb(95, 255, 255, 255)
+        c.drawColor(Color.rgb(220, 220, 220))
+        p.color = Color.rgb(22, 22, 22)
+        c.drawCircle(48f, 48f, 40f, p)
         p.style = Paint.Style.STROKE
-        p.strokeWidth = 3f
-        c.drawCircle(size * 0.5f, size * 0.5f, size * 0.26f, p)
+        p.strokeWidth = 1.5f
+        p.color = Color.DKGRAY
+        for (i in 0..4) c.drawCircle(48f, 48f, 20f + i * 4f, p)
+        p.style = Paint.Style.FILL
+        p.color = Color.WHITE
+        c.drawCircle(48f, 48f, 13f, p)
+        p.color = Color.BLACK
+        c.drawCircle(48f, 48f, 4f, p)
         return bmp
     }
 
@@ -517,5 +465,11 @@ class PillPreviewView(context: Context) : FrameLayout(context) {
         const val REFERENCE_SCREEN_HEIGHT_PX = 2670f
         const val MIN_CLOCK_CLEARANCE_DP = 10f
         const val DEFAULT_PREVIEW_HEIGHT_DP = 186f
+
+        // Tuned to keep the face, the hand and the camera island readable at 32dp.
+        const val MAX_ARTWORK_DP = 36f
+        const val ARTWORK_ZOOM = 0.85f
+        const val ARTWORK_FOCUS_X = 0.88f
+        const val ARTWORK_FOCUS_Y = 0.12f
     }
 }

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xposed_description">Viên thuốc thông báo &amp; nhạc trên màn khóa kiểu ColorOS 17 cho HyperOS (Xiaomi 14)</string>
+    <string name="module_inactive">Bật HyperPill trong LSPosed để áp dụng cài đặt.</string>
+    <string name="live_preview">Live Preview</string>
+    <string name="preview_awake">Màn sáng</string>
+    <string name="preview_aod">AOD</string>
+    <string name="preview_aod_hidden">Đã ẩn trên Full AOD</string>
+    <string name="test_sheen">Test Sheen</string>
+    <string name="sheen_needs_awake">Chuyển về Màn sáng để thử.</string>
+    <string name="sheen_needs_effects">Bật hiệu ứng kính và vệt sáng viền để thử.</string>
+    <string name="section_size">Kích thước &amp; Vị trí</string>
+    <string name="pill_height">Chiều cao</string>
+    <string name="pill_max_width">Bề rộng tối đa</string>
+    <string name="pill_lift">Nâng viên thuốc</string>
+    <string name="fod_note">Tự động né cảm biến vân tay.</string>
+    <string name="section_effects">Vật liệu &amp; Hiệu ứng</string>
+    <string name="glass_effects">Hiệu ứng kính tổng</string>
+    <string name="liquid_glass">Đồng bộ kính Liquid Glass</string>
+    <string name="edge_sheen">Vệt sáng viền</string>
+    <string name="ambient_tint">Ánh màu theo ảnh bìa</string>
+    <string name="tint_strength">Cường độ ánh màu</string>
+    <string name="equalizer">Sóng nhạc</string>
+    <string name="background_blur">Độ mờ nền Blur</string>
+    <string name="off">Tắt</string>
+    <string name="clock_opacity">Độ rõ đồng hồ khi bung</string>
+    <string name="show_on_aod">Hiển thị trên AOD</string>
+    <string name="aod_brightness">Độ sáng AOD</string>
+    <string name="immersive_media">Bung nhạc toàn màn hình</string>
+    <string name="collapse_on_lock">Thu gọn khi khóa máy</string>
+    <string name="section_language">Ngôn ngữ</string>
+    <string name="language_system">Theo hệ thống</string>
+    <string name="section_about">Thông tin</string>
+    <string name="version">Phiên bản %1$s</string>
+    <string name="link_failed">Không có ứng dụng nào mở được liên kết này.</string>
+    <string name="reset">Đặt lại</string>
+    <string name="sync_now">Đồng bộ ngay</string>
+    <string name="sync_sent">Đã gửi cấu hình sang SystemUI</string>
+    <string name="sync_local">Đã lưu cục bộ. Bật module trong LSPosed để áp dụng.</string>
+    <string name="reset_title">Đặt lại cài đặt?</string>
+    <string name="reset_message">Khôi phục tất cả tùy chỉnh về mặc định của HyperPill %1$s.</string>
+    <string name="cancel">Hủy</string>
+    <string name="reset_done">Đã khôi phục mặc định</string>
+    <string name="save_failed">Không thể lưu cấu hình. %1$s</string>
+</resources>
