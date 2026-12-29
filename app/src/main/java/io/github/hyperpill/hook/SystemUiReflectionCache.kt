@@ -48,6 +48,7 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
     val constraintSetClass: Class<*>? = findClassOrNull("androidx.constraintlayout.widget.ConstraintSet")
     val binderClass: Class<*>? = findClassOrNull("com.miui.systemui.notification.view.viewbinder.NotificationNumStateViewBinder")
     val numStateViewClass: Class<*>? = findClassOrNull("com.miui.systemui.notification.view.NotificationNumStateView")
+    val customizeButtonClass: Class<*>? = findClassOrNull("com.android.keyguard.view.EffectivelyVisibleFlowLayout")
     val numStateVmClass: Class<*>? = findClassOrNull("com.miui.systemui.notification.view.viewmodel.NotificationNumStateViewModel")
     val touchHandlerClass: Class<*>? = findClassOrNull("com.miui.systemui.notification.view.NotificationNumStateAreaTouchHandler")
     val animatorClass: Class<*>? = findClassOrNull("com.miui.systemui.notification.view.animator.NotificationNumStateAreaAnimator")
@@ -412,6 +413,10 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
         private set
     var idMediaProgressBar: Int = 0
         private set
+    var idCustomizeButton: Int = 0
+        private set
+    var idCustomizeText: Int = 0
+        private set
 
     fun ensureResourceIds(context: Context) {
         if (resourceIdsResolved) return
@@ -429,6 +434,8 @@ class SystemUiReflectionCache(private val classLoader: ClassLoader) {
         idAodBlackBgView = res.getIdentifier("black_bg_view", "id", PillConstants.TARGET_PACKAGE)
         idKeyguardClockContainer = res.getIdentifier("miui_keyguard_clock_container", "id", PillConstants.TARGET_PACKAGE)
         idMediaProgressBar = res.getIdentifier("media_progress_bar", "id", PillConstants.TARGET_PACKAGE)
+        idCustomizeButton = res.getIdentifier("custom_lockscreen_button", "id", PillConstants.TARGET_PACKAGE)
+        idCustomizeText = res.getIdentifier("custom_lockscreen_text", "id", PillConstants.TARGET_PACKAGE)
         resourceIdsResolved = true
     }
 

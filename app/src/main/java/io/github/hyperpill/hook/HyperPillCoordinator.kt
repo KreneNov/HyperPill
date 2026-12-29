@@ -42,6 +42,7 @@ import io.github.hyperpill.BuildConfig
 import io.github.hyperpill.anim.ImmersiveLayoutSpec
 import io.github.hyperpill.anim.ImmersiveMediaController
 import io.github.hyperpill.anim.MediaBox
+import io.github.hyperpill.anim.MorphBounds
 import io.github.hyperpill.anim.MorphCardInput
 import io.github.hyperpill.anim.PillStackMorphController
 import io.github.hyperpill.config.HyperPillConfig
@@ -69,7 +70,7 @@ import java.util.WeakHashMap
 import kotlin.math.abs
 
 /**
- * Coordinates event-driven HyperOS SystemUI hooks (v3.2.0).
+ * Coordinates event-driven HyperOS SystemUI hooks (v3.2.1).
  *
  * Key invariants enforced:
  * 1. Zero hot-path hooks (ViewState.applyToView completely removed) and zero reflection /
@@ -129,6 +130,9 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
     private var immersiveOwnsClockY = false
     private var immersiveClockFrom = Float.NaN
     private var immersiveClockTo = Float.NaN
+    private val customizeButton = CustomizeButtonShift { syncCustomizeButton() }
+    private val customizeButtonBounds = MorphBounds()
+    private val restingPillBounds = MorphBounds()
     private var pillViewRef: WeakReference<HyperPillView>? = null
     private var keyguardRootRef: WeakReference<ViewGroup>? = null
     private var windowRootRef: WeakReference<ViewGroup>? = null
@@ -309,6 +313,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
             if (!active) {
                 resetMorphClockScrubState()
             }
+            syncCustomizeButton()
         }
 
         override fun onMorphProgressChanged(progress: Float) {
@@ -837,6 +842,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         installMediaSuppressionHooks()
         installFocusNotificationHooks()
         installOptionalMediaControlPanelHooks()
+        installCustomizeButtonHook()
 
         HyperLogger.i("All HyperPill v${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE}) event-driven hooks installed successfully")
     }
@@ -927,6 +933,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                 restoreAllFocusRows()
                 restoreAllNormalRows()
                 numStateViewRef?.get()?.clipBounds = null
+                customizeButton.detach()
                 pillViewRef?.get()?.hideImmediately()
                 pillViewRef?.get()?.visibility = View.GONE
             }
@@ -5077,6 +5084,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                 return@safeRun
             }
             detachImmersive()
+            customizeButton.detach()
             unregisterConfigReceiver()
             cancelPendingRunnables()
             abortMorphTransition(restoreCardTransforms = true, reason = "detachPill")
@@ -5335,6 +5343,74 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
                     pill.translationZ = targetZ
                 }
             }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // "Customize Lock screen" button (KeyguardBottomAreaView)
+    // -------------------------------------------------------------------------
+    private fun installCustomizeButtonHook() {
+        hookMethodSafe(
+            refl.customizeButtonClass ?: return,
+            "setVisibility",
+            arrayOf(Int::class.javaPrimitiveType!!),
+            object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    HyperLogger.safeRun("CustomizeButton.setVisibility.after") {
+                        val host = param.thisObject as? View ?: return@safeRun
+                        if (host !== customizeButton.view) {
+                            // KeyguardBottomAreaView, the full-screen parent, has the same base class.
+                            val button = findCustomizeButton(host) ?: return@safeRun
+                            if (button === customizeButton.view) return@safeRun
+                            customizeButton.attach(button)
+                            HyperLogger.i("Customize button container: ${button.resources.getResourceEntryName(button.id)}")
+                        }
+                        // HyperOS fades the button in from alpha 0, so it can start at its final place.
+                        // No render here: HyperOS reports the button as showing, which would hide the Pill.
+                        syncCustomizeButton(animate = false)
+                    }
+                }
+            }
+        )
+    }
+
+    /** The label's closest ancestor that is the button itself, never the container that fills the screen. */
+    private fun findCustomizeButton(host: View): View? {
+        refl.ensureResourceIds(host.context)
+        var view = host.findViewById<View>(refl.idCustomizeText)?.parent as? View
+        while (view != null && view.id != refl.idCustomizeButton) {
+            if (view === host) return null
+            view = view.parent as? View
+        }
+        return view
+    }
+
+    private fun syncCustomizeButton(animate: Boolean = true) {
+        val button = customizeButton.view ?: return
+        HyperLogger.safeRun("syncCustomizeButton") {
+            val pill = pillViewRef?.get()
+            if (pill == null || button.visibility != View.VISIBLE) {
+                customizeButton.moveTo(0f, animate = false)
+                return@safeRun
+            }
+            // The resting place, not the animated one: the button must not follow every spring of the Pill.
+            val halfWidth = pill.width * 0.5f
+            val centerX = placement.screenWidthPx * 0.5f
+            restingPillBounds.set(
+                centerX - halfWidth, placement.targetBottomPx - pill.capsuleHeightPx,
+                centerX + halfWidth, placement.targetBottomPx
+            )
+            customizeButton.readUnshiftedBounds(customizeButtonBounds)
+            val deltaY = CustomizeButtonAvoidance.deltaY(
+                button = customizeButtonBounds,
+                pill = restingPillBounds,
+                gapPx = CustomizeButtonAvoidance.GAP_DP * pill.density,
+                pillShown = !state.coreHooksFailed && pill.visibility == View.VISIBLE && pill.isCurrentlyShowing,
+                stackExpanded = morphController.isActive || !state.preferredLockscreenCollapsed,
+                immersiveShown = immersiveRef?.get()?.active == true,
+                inAod = state.isInAodVisualMode
+            )
+            customizeButton.moveTo(deltaY, animate && !state.isInAnimatorSuspendWindow())
         }
     }
 
@@ -6304,6 +6380,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
         } else if (immersiveHoldsClock()) {
             syncClockStretchState(SystemClock.uptimeMillis(), immediate = true)
         }
+        syncCustomizeButton()
     }
 
     /** Called by every sleep signal, in whatever order HyperOS sends them. Only the first one counts. */
@@ -8031,6 +8108,7 @@ class HyperPillCoordinator(private val classLoader: ClassLoader) {
 
             syncClockStretchState(now)
             syncClockDepthState(now)
+            syncCustomizeButton()
             logStateTransitionIfChanged(shouldShow, now)
         }
     }
