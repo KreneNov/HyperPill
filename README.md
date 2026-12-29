@@ -59,3 +59,7 @@ cd HyperPill
 - **Krene (Nguyễn Đăng Khánh)**
 - GitHub: [github.com/KreneNov/HyperPill](https://github.com/KreneNov/HyperPill)
 - License: [GNU General Public License v3.0](LICENSE)
+
+Copyright (C) 2026 Krene (Nguyen Dang Khanh)
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see [LICENSE](LICENSE) for details.
