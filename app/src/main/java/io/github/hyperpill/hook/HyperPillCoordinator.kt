@@ -70,7 +70,7 @@ import java.util.WeakHashMap
 import kotlin.math.abs
 
 /**
- * Coordinates event-driven HyperOS SystemUI hooks (v3.2.1).
+ * Coordinates event-driven HyperOS SystemUI hooks (v3.3.0).
  *
  * Key invariants enforced:
  * 1. Zero hot-path hooks (ViewState.applyToView completely removed) and zero reflection /
