@@ -1,6 +1,14 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+// Release signing is optional: without keystore.properties (a fresh clone) debug builds and unit
+// tests still work and assembleRelease produces an unsigned APK. It never falls back to the debug key.
+val keystoreProperties = rootProject.file("keystore.properties").takeIf { it.isFile }?.let { file ->
+    Properties().apply { load(file.readText().removePrefix("\uFEFF").reader()) }
 }
 
 android {
@@ -17,9 +25,25 @@ android {
 
     buildFeatures { buildConfig = true }
 
+    signingConfigs {
+        keystoreProperties?.let { props ->
+            fun required(key: String) = requireNotNull(props.getProperty(key)?.takeIf(String::isNotBlank)) {
+                "keystore.properties is missing '$key'"
+            }
+            create("release") {
+                storeFile = rootProject.file(required("storeFile"))
+                storePassword = required("storePassword")
+                keyAlias = required("keyAlias")
+                keyPassword = required("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
